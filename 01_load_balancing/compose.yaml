@@ -38,7 +38,7 @@ services:
     labels:
       lab.scrape: "true"
       lab.metrics_port: "8405"
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["127.0.0.1:8080:8080", "127.0.0.1:8405:8405"]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8405/healthz]
       interval: 5s
