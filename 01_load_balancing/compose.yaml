@@ -1,0 +1,60 @@
+# Phase 1: app replicas behind HAProxy, sharing one Postgres.
+name: lab-01-load-balancing
+
+include:
+  - ../observability/compose.yaml
+
+volumes:
+  postgres-data:
+
+services:
+  postgres:
+    extends:
+      file: ../00_base/compose.yaml
+      service: postgres
+
+  postgres-exporter:
+    extends:
+      file: ../00_base/compose.yaml
+      service: postgres-exporter
+
+  app:
+    extends:
+      file: ../00_base/compose.yaml
+      service: app
+    # Replicas cannot share a host port: traffic comes in through HAProxy.
+    ports: !reset []
+    deploy:
+      replicas: ${APP_REPLICAS:-3}
+
+  haproxy:
+    image: haproxy:3.4.7-alpine
+    environment:
+      LB_ALGO: ${LB_ALGO:-roundrobin}
+    cpus: ${LB_CPUS:-2}
+    mem_limit: 128m
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    labels:
+      lab.scrape: "true"
+      lab.metrics_port: "8405"
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8405/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [lab]
+
+  k6:
+    extends:
+      file: ../00_base/compose.yaml
+      service: k6
+    environment:
+      BASE_URL: http://haproxy:8080
+    depends_on: !override
+      haproxy:
+        condition: service_healthy
