@@ -1,0 +1,72 @@
+# No explicit colors: they would not follow the dark theme.
+
+direction: down
+
+classes: {
+  obs: {
+    style.stroke-dash: 4
+  }
+}
+
+you: "Vos (navegador / curl)" {
+  shape: person
+}
+
+phase: "Fase 1 · lab-01-load-balancing" {
+  direction: right
+
+  k6: "k6\nconstant-arrival-rate\nRATE req/s (make load)"
+
+  haproxy: "HAProxy\nLB_ALGO: roundrobin | leastconn\nserver-template app1..N\nresuelve réplicas por DNS de Docker"
+
+  app: "app (Go) × 3\ndeploy.replicas\nAPP_CPUS (2) · 256 MB c/u\npool de 10 conexiones c/u\nREADY_CHECK_DB: true | false" {
+    style.multiple: true
+  }
+
+  postgres: "Postgres 18\n1 CPU · 512 MB\nmax_connections 50\n(3 × 10 = 30 en uso)" {
+    shape: cylinder
+  }
+
+  exporter: "postgres-exporter"
+
+  k6 -> haproxy: "HTTP keep-alive\n90% GET · 10% POST"
+  haproxy -> app: "reparte requests"
+  haproxy -> app: "health check\nGET /readyz" {class: obs}
+  app -> postgres: "pgx pool"
+  exporter -> postgres: "pg_stat_*" {class: obs}
+}
+
+obs: "Observabilidad (compartida)" {
+  direction: right
+
+  prometheus: "Prometheus\nscrape cada 5s"
+  cadvisor: "cAdvisor\nCPU y memoria\npor contenedor"
+  alloy: "Alloy"
+  loki: "Loki"
+  grafana: "Grafana\ndashboard Lab overview"
+
+  prometheus -> cadvisor: "scrape" {class: obs}
+  alloy -> loki: "push logs" {class: obs}
+  grafana -> prometheus: "PromQL" {class: obs}
+  grafana -> loki: "LogQL" {class: obs}
+}
+
+host: "Docker host" {
+  direction: right
+
+  proxy: "socket-proxy\nsolo lectura"
+  sock: "docker.sock" {
+    shape: hexagon
+  }
+  proxy -> sock
+}
+
+you -> phase.haproxy: ":8080"
+you -> obs.grafana: ":3000"
+
+obs.prometheus -> phase.haproxy: "scrape /metrics" {class: obs}
+obs.prometheus -> phase.app: "scrape /metrics\nde cada réplica\n(label lab.scrape=true)" {class: obs}
+obs.prometheus -> phase.exporter: "scrape" {class: obs}
+obs.prometheus -> host.proxy: "descubre\ncontenedores" {class: obs}
+obs.alloy -> host.proxy: "lee logs de\ncontenedores" {class: obs}
+obs.cadvisor -> host: "lee cgroups\n(privilegiado)" {class: obs}
