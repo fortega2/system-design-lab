@@ -52,8 +52,127 @@ MAINT. Dos consecuencias que se vieron al armarla:
   (`inter 2s fall 3`) solo decide cuando el proceso sigue en el DNS pero no
   responde bien, por ejemplo con `docker pause`.
 
-## Experimentos
+## Cómo medir latencia en esta fase
 
-Pendientes: round robin vs least connections, matar una réplica bajo carga,
-`/readyz` con y sin la base, estado en memoria y sticky sessions, deploy
-gradual, y las preguntas abiertas de la fase 0.
+La referencia de latencia es el resumen de k6. El histograma de la app agrupa
+en baldes fijos (el primero va de 0 a 1 ms) y `histogram_quantile` interpola
+dentro del balde: con casi todo bajo 1 ms, Grafana muestra un p50 de ~0,5 ms
+aunque el real sea 0,2 ms. Los percentiles de Grafana sirven para ver saltos y
+tendencias, con un error de hasta el ancho del balde.
+
+## E1a · Latencia contra carga, y cuánto cuesta HAProxy
+
+**Hipótesis.** HAProxy suma entre 50 y 150 µs por request. Cerca del techo el
+p50 pasa de µs a decenas de ms, con o sin HAProxy, porque domina la cola.
+
+**Carga.** `APP_REPLICAS=1`, `constant.js` 30 s por corrida. Directo
+(`BASE_URL=http://app:8080`) y a través de HAProxy a 200, 4.000 y 7.000 req/s;
+solo a través de HAProxy a 12.000, 15.000 y 18.000 (`MAX_VUS=3000`).
+
+**Resultado: el costo de HAProxy.**
+
+| Carga | p50 directo | p50 con HAProxy | p95 directo | p95 con HAProxy |
+|---|---|---|---|---|
+| 200 | 162 µs | 219 µs | 848 µs | 936 µs |
+| 4.000 | 181 µs | 223 µs | 1,00 ms | 980 µs |
+| 7.000 | 158 µs | 198 µs | 1,07 ms | 1,04 ms |
+
+HAProxy suma ~40-60 µs al p50; en el p95 la diferencia se pierde en el ruido.
+Usó entre 0,6 y 0,8 de sus 2 CPU incluso en el techo: nunca fue el límite.
+
+**Resultado: la curva.**
+
+| Carga | Servido | p50 | p95 | p99 | CPU Postgres | Esperas de pool/s | Descartadas por k6 |
+|---|---|---|---|---|---|---|---|
+| 200 | 200 | 219 µs | 936 µs | | | | 0 |
+| 7.000 | 6.968 | 198 µs | 1,04 ms | | | | 496 |
+| 12.000 | 11.950 | 217 µs | 1,53 ms | | 0,82 | 287 | 1.617 |
+| 15.000 | 14.300 | **43,9 ms** | 118 ms | 147 ms | **0,99** | 14.076 | 17.759 |
+| 18.000 | 14.326 | 187 ms | 229 ms | 259 ms | 1,00 | 14.342 | 106.637 |
+
+Hasta 12.000 los descartes son de k6 creando VUs durante la corrida, no del
+sistema. Las celdas vacías son corridas donde no medí ese dato.
+
+```mermaid
+xychart-beta
+    title "p50 de k6 según la carga (1 réplica, Postgres a 1 CPU)"
+    x-axis "Carga ofrecida (req/s, escala no lineal)" ["200", "7k", "12k", "15k", "18k"]
+    y-axis "p50 (ms)" 0 --> 200
+    line [0.22, 0.20, 0.22, 43.9, 187]
+```
+
+```mermaid
+xychart-beta
+    title "Carga ofrecida (arriba) y servida (abajo)"
+    x-axis "Carga ofrecida (req/s, escala no lineal)" ["200", "7k", "12k", "15k", "18k"]
+    y-axis "req/s" 0 --> 18000
+    line [200, 7000, 12000, 15000, 18000]
+    line [200, 6968, 11950, 14300, 14326]
+```
+
+Tres zonas:
+
+1. **Hasta ~80 % de uso la latencia es plana.** Los requests casi nunca se
+   esperan entre sí: lo que se mide es el tiempo de servicio (~200 µs).
+2. **Entre 80 % y 100 % está el codo.** De 12.000 a 15.000 (25 % más de carga)
+   el p50 se multiplica por 200. Postgres llega al 99 % de su CPU y casi cada
+   request espera una conexión del pool detrás de los demás.
+3. **Pasado el techo, lo servido queda plano** en ~14.300 req/s y el excedente
+   se descarta. La latencia ya no la decide el servidor sino el cliente: con
+   3.000 VUs como tope, la ley de Little da 3.000 ÷ 14.300 ≈ 210 ms; se midieron
+   187 ms con 2.892 requests en curso.
+
+**En qué me equivoqué.** Ubiqué el techo en 7.600 req/s y esperaba ver el codo
+a 7.000. Ese número era el de Postgres a 0,5 CPU en E4 de la fase 0; a 1 CPU el
+techo es ~14.300. A 7.000 el sistema estaba al ~46 % y la latencia ni se movió.
+
+## E1b · Round robin contra least connections
+
+**Hipótesis.**
+
+1. Con `/slow` bimodal y sin límites, el algoritmo no importa: un `sleep` no
+   compite por nada, así que las réplicas no se molestan aunque acumulen
+   requests.
+2. Con `SERVER_MAXCONN=10` aparece la cola de HAProxy; como ningún algoritmo
+   elige un servidor lleno, quizás se comporten parecido (pregunta abierta).
+3. Con una réplica lenta, round robin le sigue dando un tercio y empeora a
+   todos; leastconn ve que acumula sesiones y le manda menos.
+
+**Carga.** 3 réplicas, 40 s por corrida, una con cada `LB_ALGO`.
+Escenarios 1 y 2: `slow.js` a 400 req/s (90 % de 10 ms, 10 % de 500 ms; con
+`maxconn 10` es ~79 % de la capacidad). Escenario 3: `constant.js` a 3.000 req/s
+con una réplica bajada en vivo a 0,05 CPU (`docker update --cpus 0.05`).
+
+**Resultado.**
+
+| Escenario | Algoritmo | p99 rápidos | p99 lentos | Descartadas | Reparto entre réplicas |
+|---|---|---|---|---|---|
+| 1. sin límites | round robin | 11,2 ms | 501 ms | 0 | 5.330 / 5.277 / 5.277 |
+| | leastconn | 11,2 ms | 501 ms | 0 | 5.234 / 5.087 / 5.786 |
+| 2. `maxconn 10` | round robin | 71 ms | 554 ms | 0 | cola máxima 20 |
+| | leastconn | 124 ms | 620 ms | 0 | cola máxima 10 |
+
+| Escenario 3: una réplica a 0,05 CPU | p50 | p95 | Máx | Servido | Descartadas | Requests a la réplica lenta |
+|---|---|---|---|---|---|---|
+| round robin | 231 µs | **1,45 s** | 2,07 s | 2.419/s | **21.288** | 33,0k de 100k (33 %), 1.000 en curso |
+| leastconn | 225 µs | **1,03 ms** | 288 ms | 2.993/s | **0** | 15,9k de 119k (13 %) |
+
+1. **Sin contención el algoritmo no importa:** p99 idéntico. Confirmado.
+2. **Con `maxconn` aparece la cola, y la pagan los requests rápidos:** su p99
+   pasa de 11 ms a 71-124 ms porque esperan detrás de los lentos. Es el precio
+   de proteger a los servidores con un límite. La diferencia entre algoritmos
+   no la tomo como resultado: una corrida de 40 s al 79 % de uso, donde la cola
+   varía mucho.
+3. **Con una réplica degradada, la diferencia es enorme.** Round robin le siguió
+   mandando un tercio; la réplica lenta acumuló los 1.000 VUs de k6 y con eso
+   frenó también a las dos sanas: el p95 de todos subió a 1,45 s y k6 descartó
+   21.288 iteraciones. Leastconn le bajó la parte al 13 % sin configurar nada,
+   y el sistema siguió como si nada.
+
+**Conclusión.** Leastconn no hace más rápido a un sistema sano, pero lo protege
+de una réplica que se pone lenta. El mismo mecanismo explica la prueba de
+`docker pause`: una réplica congelada es el extremo de una lenta (E2).
+
+Pendientes: matar o congelar una réplica bajo carga (E2), `/readyz` con y sin
+la base, estado en memoria y sticky sessions, deploy gradual, y las preguntas
+abiertas de la fase 0.
