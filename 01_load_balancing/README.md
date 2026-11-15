@@ -19,8 +19,14 @@ make down PHASE=01_load_balancing
 ```
 
 Perillas sin editar el compose: `APP_REPLICAS` (3), `LB_ALGO`
-(`roundrobin` | `leastconn`), `LB_CPUS` (2), y las de la fase 0 (`PG_CPUS`,
-`APP_CPUS`, `DB_MAX_CONNS`). Para agregar réplicas con el stack levantado:
+(`roundrobin` | `leastconn`), `SERVER_MAXCONN` (0, sin límite: requests
+simultáneos por réplica, el resto espera en la cola de HAProxy), `LB_CPUS` (2),
+y las de la fase 0 (`PG_CPUS`, `APP_CPUS`, `DB_MAX_CONNS`).
+
+Scripts de carga (`LOAD_SCRIPT`): `constant.js` (default, el de la fase 0) y
+`slow.js` (`/slow` bimodal: `SLOW_RATIO=0.1 FAST_MS=10 SLOW_MS=500`).
+`BASE_URL=http://app:8080` le pega directo a la app sin pasar por HAProxy (con
+`APP_REPLICAS=1`, para comparar). Para agregar réplicas con el stack levantado:
 `docker compose -f 01_load_balancing/compose.yaml up -d --no-recreate --scale app=4 app`.
 
 | Qué | Dónde |

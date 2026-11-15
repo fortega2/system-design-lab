@@ -31,6 +31,7 @@ services:
     image: haproxy:3.4.7-alpine
     environment:
       LB_ALGO: ${LB_ALGO:-roundrobin}
+      SERVER_MAXCONN: ${SERVER_MAXCONN:-0}
     cpus: ${LB_CPUS:-2}
     mem_limit: 128m
     volumes:
@@ -53,8 +54,15 @@ services:
     extends:
       file: ../00_base/compose.yaml
       service: k6
+    volumes: !override
+      - ./load:/scripts:ro
+      - ../00_base/load:/base:ro
     environment:
-      BASE_URL: http://haproxy:8080
+      # http://app:8080 skips HAProxy (use with APP_REPLICAS=1).
+      BASE_URL: ${BASE_URL:-http://haproxy:8080}
+      SLOW_RATIO: ${SLOW_RATIO:-0.1}
+      FAST_MS: ${FAST_MS:-10}
+      SLOW_MS: ${SLOW_MS:-500}
     depends_on: !override
       haproxy:
         condition: service_healthy
