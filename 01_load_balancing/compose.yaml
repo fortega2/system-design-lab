@@ -32,6 +32,12 @@ services:
     environment:
       LB_ALGO: ${LB_ALGO:-roundrobin}
       SERVER_MAXCONN: ${SERVER_MAXCONN:-0}
+      TIMEOUT_SERVER: ${TIMEOUT_SERVER:-60s}
+      CHECK_INTER: ${CHECK_INTER:-2s}
+      RETRY_ON: ${RETRY_ON:-conn-failure}
+      REDISPATCH: ${REDISPATCH:-0}
+      # Extra server-template parameters, e.g. "on-marked-down shutdown-sessions".
+      SERVER_OPTS: ${SERVER_OPTS:-}
     cpus: ${LB_CPUS:-2}
     mem_limit: 128m
     volumes:
