@@ -173,6 +173,132 @@ con una réplica bajada en vivo a 0,05 CPU (`docker update --cpus 0.05`).
 de una réplica que se pone lenta. El mismo mecanismo explica la prueba de
 `docker pause`: una réplica congelada es el extremo de una lenta (E2).
 
-Pendientes: matar o congelar una réplica bajo carga (E2), `/readyz` con y sin
-la base, estado en memoria y sticky sessions, deploy gradual, y las preguntas
-abiertas de la fase 0.
+## E2 · Una réplica que muere o se congela bajo carga
+
+**Pregunta.** Qué ve el cliente cuando una de las tres réplicas desaparece
+(`docker kill`) o se congela (`docker pause`: el proceso sigue en el DNS y
+acepta conexiones, pero no responde). Y cuánto mejora cada mecanismo de HAProxy,
+de a uno por vez.
+
+**Carga.** 3 réplicas, `constant.js` a 200 req/s durante 45 s. A los 12 s se
+mata o se pausa una réplica, y a los 20 s vuelve. Los defaults de la fase son
+la línea base; cada corrida suma una perilla:
+
+| Perilla | Default | Qué hace |
+|---|---|---|
+| `TIMEOUT_SERVER` | `60s` | Cuánto espera HAProxy la respuesta de una réplica |
+| `RETRY_ON` | `conn-failure` | Qué fallas reintenta (solo `GET`: los `POST` nunca) |
+| `REDISPATCH` | `0` | `1` manda cada reintento a otra réplica |
+| `CHECK_INTER` | `2s` | Intervalo del health check (y su timeout); DOWN tras 3 fallas |
+| `SERVER_OPTS` | vacío | Parámetros extra del `server-template` |
+
+**Resultado.**
+
+| # | Configuración | Fallas en k6 | Descartadas | p99 | Máx | DOWN tras |
+|---|---|---|---|---|---|---|
+| 0 | `kill`, línea base | 5 | 7 | 1,6 ms | 8 s | 0,9 s (DNS) |
+| 1 | `pause`, línea base | 0 | **2.506** | **19 s** | **20 s** | 10,7 s |
+| 2 | + `on-marked-down shutdown-sessions` | 42 | 735 | 33 ms | 10,3 s | 11,2 s |
+| 3 | `TIMEOUT_SERVER=1s` | **737** | 18 | 1 s | 1 s | 11,2 s |
+| 4a | + `RETRY_ON="conn-failure response-timeout"` | 678 | 197 | 4 s | 4 s | 11,2 s |
+| 4b | + `REDISPATCH=1` | 81 | 35 | 1 s | 1 s | 11,1 s |
+| 5 | + `CHECK_INTER=500ms` | 20 | 24 | 1 s | 1 s | **3,0 s** |
+| 6 | + `observe layer7 error-limit 5 on-error mark-down` | 11 | 14 | 31 ms | 1 s | **1,1 s** |
+| 7 | solo `LB_ALGO=leastconn` | **0** | **0** | 1,8 ms | 20 s | 11,2 s |
+| 8 | todo junto (7 + 6) | **1** | 0 | 2,5 ms | 1 s | 3,0 s |
+
+De la corrida 4b en adelante, todas las fallas son `POST`.
+
+1. **Un proceso muerto es fácil; uno congelado, no.** El `kill` sale del DNS
+   en menos de un segundo. Los 5 errores son requests que ya estaban en vuelo:
+   HAProxy los reintentó 3 veces contra la IP muerta (4 × `timeout connect 2s`
+   = 8 s) y devolvió 503. El `pause` tarda 10,7 s en detectarse (3 checks × 2 s
+   de timeout más los intervalos). Mientras tanto, la réplica congelada retiene
+   cada request que le toca, y con eso se lleva los VUs de k6: los sanos quedan
+   sin tráfico y se descartan 2.506 iteraciones.
+2. **Un timeout no saca el problema: lo cambia por errores rápidos.** Con 1 s,
+   las esperas de 20 s pasan a ser 737 errores 504.
+3. **Reintentar solo sirve si el reintento va a otra réplica.** Sin redispatch,
+   los 3 reintentos van a la misma réplica congelada: el error tarda 4 s en vez
+   de 1, y contra un endpoint lento serían 4 veces la carga. Con redispatch
+   quedan 81 fallas, todas `POST`.
+4. **Los `POST` son el piso de errores.** No se reintentan para no duplicar
+   ítems. Bajar ese piso pide claves de idempotencia (fase 4).
+5. **Detectar más rápido achica la ventana de daño.** De 10,7 s a 3 s con checks
+   cada 500 ms, y a 1,1 s con el chequeo pasivo (`observe layer7`: 5 errores
+   seguidos en tráfico real marcan la réplica DOWN sin esperar al check).
+6. **Leastconn solo casi borra el impacto**, sin tocar ningún timeout: la
+   réplica congelada acumula sesiones y deja de recibir. Pero el máximo sigue en
+   20 s: los pocos requests que entraron antes esperan toda la pausa. Sin
+   timeout, esa cola no se arregla.
+7. **Todo junto: 1 falla en 9.101 requests, p99 de 2,5 ms.** Esta vez el DOWN
+   lo marcó el check rápido y no el pasivo: leastconn le mandó tan poco tráfico
+   a la réplica congelada que no juntó los 5 errores.
+8. **`shutdown-sessions` libera a los clientes al marcar DOWN, pero es tarde y
+   brusco.** Corta 492 sesiones de golpe a los 11 s; sirve más como complemento
+   de una detección rápida que solo.
+
+**La combinación recomendada** queda documentada y no como default, para que la
+fase siga midiendo contra la misma línea base:
+
+```bash
+make up PHASE=01_load_balancing LB_ALGO=leastconn TIMEOUT_SERVER=1s \
+  RETRY_ON="conn-failure response-timeout" REDISPATCH=1 CHECK_INTER=500ms \
+  SERVER_OPTS="observe layer7 error-limit 5 on-error mark-down"
+```
+
+`TIMEOUT_SERVER=1s` vale para estos endpoints, que responden en
+microsegundos. En otro servicio el timeout sale de su latencia real (por
+ejemplo, unas veces su p99.9), o corta requests sanos.
+
+### Escrituras fantasma
+
+En las corridas 5 y 6 la base terminó con un ítem más que las respuestas 201
+que recibió k6: el cliente vio un error, pero la fila existe. El mecanismo
+probable, que no probé: el `INSERT` llegó a Postgres y se confirmó, la réplica
+quedó pausada antes de responder, y HAProxy cortó por timeout. **Un timeout no
+dice que la operación no ocurrió**, solo que no llegó la respuesta. Es otra
+razón para las claves de idempotencia.
+
+### Una capa de reintentos escondida en el cliente
+
+En el `kill`, HAProxy contó 55 respuestas 5xx y k6 solo 5 fallas, casi todas
+`POST`, aunque la mayoría del tráfico son `GET`. La sospecha: el cliente HTTP
+de Go (el de k6) reintenta solo, sin avisar, un request idempotente cuando la
+conexión reusada se cierra sin respuesta (está documentado en
+`net/http.Transport`).
+
+Para comprobarlo repetí el `kill` con y sin reuso de conexiones en k6
+(`--no-connection-reuse`: cada request abre una conexión, y Go no tiene qué
+reintentar):
+
+| | Requests según k6 | Requests según HAProxy | 5xx en HAProxy | Fallas en k6 |
+|---|---|---|---|---|
+| con reuso (default) | 9.095 | 9.143 | 55 (48 `GET`, 7 `POST`) | 7 (6 `POST` con `EOF`, 1 `GET`) |
+| sin reuso | 9.101 | 9.101 | 29 | 29 (respuestas 503) |
+
+Con reuso, HAProxy recibió 48 requests más de los que k6 cuenta: exactamente
+los 48 `GET` que fallaron y Go reenvió sin decirle a k6. Sin reuso, los números
+cierran y cada 503 llega a k6 como 503. Lo que no sé explicar todavía es por qué
+HAProxy, con la conexión reusada, la cierra en vez de mandar el 503: el log
+registra un 503 en los dos casos.
+
+Esto tiene dos consecuencias:
+
+- **Los reintentos se multiplican entre capas.** En la línea base, un `GET`
+  puede ser 4 intentos en HAProxy (1 + `retries 3`), y si Go lo reenvía, 4 más.
+  Con tres capas que reintentan 3 veces cada una son 4 × 4 × 4 = 64 intentos
+  abajo por request del usuario, justo cuando el servicio está peor. Lo usual
+  es reintentar en una sola capa y limitar los reintentos con un presupuesto
+  (fase 5).
+- **Cada extremo cuenta distinto.** Mirando solo k6, el `kill` costó 7 errores;
+  el sistema tuvo 55. Hay que medir en los dos lados.
+
+### Otros detalles
+
+- Al despertar de un `pause`, la réplica procesa los health checks que quedaron
+  encolados con el contexto ya cancelado, y la app registra 503 falsos en
+  `/readyz`. HAProxy ya cerró esas conexiones, así que no afectan su estado.
+
+Pendientes: `/readyz` con y sin la base, estado en memoria y sticky sessions,
+deploy gradual, y las preguntas abiertas de la fase 0.
