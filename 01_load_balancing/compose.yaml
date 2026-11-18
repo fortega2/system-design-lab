@@ -27,6 +27,8 @@ services:
     environment:
       # false keeps replicas in rotation while Postgres is down.
       READY_CHECK_DB: ${READY_CHECK_DB:-true}
+      # 0s (no query timeout) is the phase 0 baseline; queries past it get a 504.
+      DB_TIMEOUT: ${DB_TIMEOUT:-0s}
     deploy:
       replicas: ${APP_REPLICAS:-3}
 

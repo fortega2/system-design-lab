@@ -21,7 +21,9 @@ make down PHASE=01_load_balancing
 Perillas sin editar el compose: `APP_REPLICAS` (3), `LB_ALGO`
 (`roundrobin` | `leastconn`), `SERVER_MAXCONN` (0, sin límite: requests
 simultáneos por réplica, el resto espera en la cola de HAProxy), `LB_CPUS` (2),
-`READY_CHECK_DB` (`true`: `/readyz` hace ping a Postgres; `false`: no), las de
+`READY_CHECK_DB` (`true`: `/readyz` hace ping a Postgres; `false`: no),
+`DB_TIMEOUT` (`0s`, sin límite: tope por query, incluida la espera del pool;
+al vencer, la app responde 504), las de
 fallas del E2, y las de la fase 0 (`PG_CPUS`, `APP_CPUS`, `DB_MAX_CONNS`).
 
 Scripts de carga (`LOAD_SCRIPT`): `constant.js` (default, el de la fase 0) y
