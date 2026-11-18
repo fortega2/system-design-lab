@@ -10,7 +10,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Empty means unset: keep the caller's environment out of the defaults.
 	for _, key := range []string{
 		"PORT", "LOG_LEVEL", "SHUTDOWN_DELAY", "SHUTDOWN_TIMEOUT",
-		"DATABASE_URL", "DB_TIMEOUT", "DB_MAX_CONNS",
+		"DATABASE_URL", "DB_TIMEOUT", "DB_MAX_CONNS", "READY_CHECK_DB",
 	} {
 		t.Setenv(key, "")
 	}
@@ -36,12 +36,16 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DatabaseURL != "" || cfg.DBMaxConns != 10 || cfg.DBTimeout != 0 {
 		t.Errorf("db config = (%q, %d, %v), want (\"\", 10, 0)", cfg.DatabaseURL, cfg.DBMaxConns, cfg.DBTimeout)
 	}
+	if !cfg.ReadyCheckDB {
+		t.Error("ReadyCheckDB = false, want true")
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
 	t.Setenv("PORT", "9000")
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("SHUTDOWN_DELAY", "5s")
+	t.Setenv("READY_CHECK_DB", "false")
 
 	cfg, err := Load()
 	if err != nil {
@@ -57,6 +61,9 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.ShutdownDelay != 5*time.Second {
 		t.Errorf("ShutdownDelay = %v, want 5s", cfg.ShutdownDelay)
 	}
+	if cfg.ReadyCheckDB {
+		t.Error("ReadyCheckDB = true, want false")
+	}
 }
 
 func TestLoadInvalid(t *testing.T) {
@@ -70,6 +77,7 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "zero db conns", key: "DB_MAX_CONNS", value: "0"},
 		{name: "too many db conns", key: "DB_MAX_CONNS", value: "5000"},
 		{name: "bad db timeout", key: "DB_TIMEOUT", value: "fast"},
+		{name: "bad ready check db", key: "READY_CHECK_DB", value: "maybe"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

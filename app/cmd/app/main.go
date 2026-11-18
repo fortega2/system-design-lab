@@ -70,8 +70,11 @@ func run(cfg config.Config) error {
 		defer st.Close() // runs after the HTTP server has shut down
 		reg.MustRegister(st.Collector())
 		deps.Items = st
-		deps.Checks = map[string]server.ReadinessCheck{"postgres": st.Ping}
-		logger.Info("postgres store enabled", "max_conns", cfg.DBMaxConns, "timeout", cfg.DBTimeout)
+		if cfg.ReadyCheckDB {
+			deps.Checks = map[string]server.ReadinessCheck{"postgres": st.Ping}
+		}
+		logger.Info("postgres store enabled", "max_conns", cfg.DBMaxConns, "timeout", cfg.DBTimeout,
+			"ready_check_db", cfg.ReadyCheckDB)
 	}
 
 	srv := server.New(deps)

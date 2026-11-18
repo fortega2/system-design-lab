@@ -24,6 +24,9 @@ services:
       service: app
     # Replicas cannot share a host port: traffic comes in through HAProxy.
     ports: !reset []
+    environment:
+      # false keeps replicas in rotation while Postgres is down.
+      READY_CHECK_DB: ${READY_CHECK_DB:-true}
     deploy:
       replicas: ${APP_REPLICAS:-3}
 

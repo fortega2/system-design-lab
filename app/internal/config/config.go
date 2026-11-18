@@ -37,6 +37,9 @@ type Config struct {
 	DBMaxConns int32
 	// DBTimeout bounds every query. 0 means no timeout.
 	DBTimeout time.Duration
+	// ReadyCheckDB makes /readyz ping the database, so every replica leaves
+	// the load balancer when the database is down.
+	ReadyCheckDB bool
 }
 
 // Load reads the configuration from the environment, applying defaults.
@@ -55,6 +58,7 @@ func Load() (Config, error) {
 		ShutdownTimeout: durationEnv("SHUTDOWN_TIMEOUT", defaultShutdownTimeout, &errs),
 		DatabaseURL:     stringEnv("DATABASE_URL", ""),
 		DBTimeout:       durationEnv("DB_TIMEOUT", 0, &errs),
+		ReadyCheckDB:    boolEnv("READY_CHECK_DB", true, &errs),
 	}
 
 	if cfg.Port <= 0 || cfg.Port > 65535 {
@@ -89,6 +93,19 @@ func intEnv(key string, def int, errs *[]error) int {
 		return def
 	}
 	return n
+}
+
+func boolEnv(key string, def bool, errs *[]error) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s: invalid boolean %q", key, v))
+		return def
+	}
+	return b
 }
 
 func durationEnv(key string, def time.Duration, errs *[]error) time.Duration {
