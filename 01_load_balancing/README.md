@@ -303,5 +303,97 @@ Esto tiene dos consecuencias:
   encolados con el contexto ya cancelado, y la app registra 503 falsos en
   `/readyz`. HAProxy ya cerró esas conexiones, así que no afectan su estado.
 
-Pendientes: `/readyz` con y sin la base, estado en memoria y sticky sessions,
-deploy gradual, y las preguntas abiertas de la fase 0.
+## E3 · `/readyz` con y sin la base
+
+**Pregunta.** ¿`/readyz` debería hacer ping a Postgres? Si lo hace y la base
+cae, todas las réplicas salen del balanceador y se cae todo, incluso lo que no
+usa la base. Si no lo hace, las réplicas siguen en rotación y solo fallan los
+requests que usan la base. Pero ¿fallan rápido?
+
+**Carga.** 3 réplicas, 120 s por corrida, con dos k6 en paralelo:
+`constant.js` a 200 req/s contra `/items` (usa la base) y `slow.js` a 50 req/s
+contra `/slow` de 10 ms (no la usa). Van en k6 separados para que, si los
+requests a la base se cuelgan, no le roben los VUs a `/slow`. A los 30 s
+Postgres cae (`docker kill` o `docker pause`) y a los 70 s vuelve: 40 s sin base.
+
+**Resultado.**
+
+| | Falla | `READY_CHECK_DB` | `DB_TIMEOUT` | Fallas `/slow` | Fallas `/items` | Descartadas `/items` | Máx `/items` | Réplicas |
+|---|---|---|---|---|---|---|---|---|
+| A | `kill` | `true` | 0 | **1.570** (503) | 5.888 | 2.391 | 60 s | DOWN a los 11 s, UP 3–4 s después de la base |
+| B | `kill` | `false` | 0 | 0 | 172 | **8.138** | 60 s | siempre UP |
+| C | `pause` | `true` | 0 | **1.534** (503) | 461 | 7.504 | 40 s | DOWN a los 10–12 s, UP 2–4 s después |
+| D | `pause` | `false` | 0 | 0 | 0 | 7.504 | 40 s | siempre UP |
+| E | `kill` | `false` | `1s` | **0** | 7.820 (504) | **151** | **1 s** | siempre UP |
+| F | `pause` | `false` | `1s` | **0** | 7.673 (504) | **151** | **1 s** | siempre UP |
+
+1. **Con el check, la caída de la base tira también lo que no la usa.** Unos
+   11 s después del `kill` o el `pause` (3 checks fallidos), HAProxy marca DOWN
+   las tres réplicas y responde 503 a todo: `/slow` perdió un 26 % de sus
+   requests sin necesitar la base. Al volver Postgres, las réplicas tardan
+   3–4 s más en volver (`rise 2` × `inter 2s`).
+2. **Sin el check ni timeout, matar la base no hace fallar rápido: cuelga.** La
+   hipótesis era que en B `/items` daría 500 todo el tiempo. Hubo solo 170: la
+   mayoría de los requests esperaron hasta que Postgres volvió, y dos llegaron
+   al `timeout server` de 60 s de HAProxy. La explicación que no probé:
+   `docker kill` destruye el container sin avisarles a las conexiones abiertas
+   del pool, las queries en curso esperan una respuesta que no llega, y con las
+   10 conexiones colgadas los requests nuevos esperan un lugar en el pool, sin
+   límite. Por eso B y D se parecen tanto: muerta o congelada, para la app la
+   base es igual de lenta.
+3. **El check funcionaba como un timeout disfrazado.** En A, una vez DOWN las
+   réplicas, cada request a `/items` recibe un 503 inmediato de HAProxy, y k6
+   descarta menos que en B. El check convierte esperas en errores rápidos, pero
+   al costo de tirar todo lo demás.
+4. **Con `DB_TIMEOUT=1s` se consigue lo mismo sin ese costo.** Cada request a
+   `/items` durante la caída falla con 504 en a lo sumo 1 s (unos 8.000: 40 s ×
+   200 req/s), `/slow` no pierde ninguno, las réplicas nunca salen de rotación y
+   k6 casi no descarta: las 151 descartadas aparecen iguales en las dos corridas,
+   así que parecen del arranque de k6. `kill` y `pause` quedan iguales.
+5. **La recuperación es inmediata.** El último error aparece 0,7 s después del
+   `docker start` (lo que tarda Postgres en arrancar) y 0,1 s después del
+   `unpause`, sin el `rise` de los health checks.
+
+**Conclusión.**
+
+| | Con check | Sin check, sin timeout | Sin check + `DB_TIMEOUT` |
+|---|---|---|---|
+| Lo que no usa la base | cae (503) | anda | **anda** |
+| Lo que usa la base | 503 rápido | se cuelga | **504 en ≤ 1 s** |
+| Recuperación | +3–4 s | lenta (colgados) | **inmediata** |
+
+Para un sistema que depende de la base, lo mejor es que `/readyz` **no** la
+chequee, siempre que haya un timeout de queries. Lo que el check hacía bien
+(fallar rápido) lo hace el timeout, y sin sacar de rotación réplicas que
+pueden seguir atendiendo otras rutas. Lo que ninguna opción resuelve es que
+`/items` falle sin base: eso pide otra fuente de datos, como réplicas de
+lectura (fase 2) o caché (fase 3).
+
+La combinación recomendada queda documentada y no como default, para no mover
+la línea base:
+
+```bash
+make up PHASE=01_load_balancing READY_CHECK_DB=false DB_TIMEOUT=1s
+```
+
+**Cómo elegir el timeout.** Mayor que la query legítima más lenta, con margen
+(unas veces su p99.9), y menor que el timeout de quien llama, para que la app
+responda con su propio error antes de que HAProxy corte con uno genérico. Acá
+una query tarda ~0,2 ms y el peor p99 medido, con Postgres saturado en E1a, fue
+259 ms: 1 s sobra. Con la combinación del E2 (`TIMEOUT_SERVER=1s`) habría que
+bajarlo, por ejemplo a 500 ms. Y cuanto más largo, más se acumula durante una
+falla: a 200 req/s, 1 s son ~200 requests esperando; 2 s serían ~400, cerca
+del tope de VUs.
+
+**504 o 503.** La app responde 504 Gateway Timeout cuando vence `DB_TIMEOUT`:
+"esperé a algo de lo que dependo y no respondió a tiempo". El 503 Service
+Unavailable es para rechazar rápido sin intentar (un circuit breaker abierto,
+una dependencia que se sabe caída), normalmente con `Retry-After`. Un `GET` con
+504 se puede reintentar; un `POST` no sin claves de idempotencia, porque el
+`INSERT` pudo haberse hecho igual (ver escrituras fantasma en E2).
+
+Mejora pendiente: cuando la app no puede ni conectarse a la base (el DNS no
+encuentra `postgres`), hoy responde 500; lo correcto sería 503.
+
+Pendientes: estado en memoria y sticky sessions (E4), deploy gradual (E5), y
+las preguntas abiertas de la fase 0.
