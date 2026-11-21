@@ -30,6 +30,19 @@ wait_up() {
   exit 1
 }
 
+# Waits (up to 60 s) until HAProxy has checked $1 (ip:port) and has it UP. A
+# server found by DNS shows UP before any check, so the count alone is not enough.
+wait_checked() {
+  for _ in {1..120}; do
+    curl -fs 'http://127.0.0.1:8405/stats;csv' |
+      awk -F, -v a="$1" '$1 == "app" && $74 == a && $18 == "UP" && $37 ~ /L7OK/ { ok = 1 } END { exit !ok }' &&
+      return 0
+    sleep 0.5
+  done
+  log "timeout waiting for a passed health check on $1: aborting"
+  exit 1
+}
+
 mapfile -t old < <("${compose[@]}" ps -q app)
 n=${#old[@]}
 ((n > 0)) || { echo "no app replicas running: make up first" >&2; exit 1; }
@@ -49,9 +62,10 @@ for id in "${old[@]}"; do
     [[ $(podman inspect -f '{{.State.Health.Status}}' "$new") == healthy ]] && break
     sleep 0.5
   done
-  wait_up $((n + 1))
+  ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$new")
+  wait_checked "$ip:8080"
   name=$(podman inspect -f '{{.Name}}' "$id")
-  log "new replica healthy and UP in HAProxy, stopping $name"
+  log "new replica ($ip) passed HAProxy's check, stopping $name"
   podman stop -t "$grace" "$id" >/dev/null
   log "$name exited"
   podman rm "$id" >/dev/null
