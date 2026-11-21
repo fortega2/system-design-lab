@@ -16,6 +16,10 @@ scrape_configs:
       - source_labels: [container_label_com_docker_compose_project]
         regex: observability|lab-.+
         action: keep
+      # Podman's conmon monitor scope carries the same container name and labels.
+      - source_labels: [id]
+        regex: .*/libpod-conmon-.*
+        action: drop
 
   # Any container labeled lab.scrape=true and attached to the "lab" network.
   # The port comes from the lab.metrics_port label (required).

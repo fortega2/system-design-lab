@@ -3,11 +3,11 @@ SHELL := /bin/bash
 
 APP_DIR     := app
 APP_IMAGE   := sdlab/app:dev
-OBS_COMPOSE := docker compose -f observability/compose.yaml
+OBS_COMPOSE := podman compose -f observability/compose.yaml
 
 # Phase the up/down/logs targets act on: make up PHASE=01_load_balancing
 PHASE         ?= 00_base
-PHASE_COMPOSE := docker compose -f $(PHASE)/compose.yaml
+PHASE_COMPOSE := podman compose -f $(PHASE)/compose.yaml
 LOAD_SCRIPT   ?= constant.js
 
 # Diagrams: D2 installed on the host (sudo pacman -S d2). tala lays these
@@ -16,7 +16,7 @@ D2_FLAGS := --layout=tala --theme=0 --dark-theme=200 --pad=20
 
 # Disposable Postgres for the integration tests (never the lab's database).
 TEST_PG       := sdlab-test-postgres
-TEST_PG_IMAGE := postgres:18.6-alpine
+TEST_PG_IMAGE := docker.io/library/postgres:18.6-alpine
 TEST_PG_PORT  := 55432
 
 # Directories with config files bind-mounted into containers. Containers run
@@ -36,18 +36,19 @@ check: ## Run vet, tests, lint and vulnerability scan on the app
 
 .PHONY: test-integration
 test-integration: ## Run the integration tests against a throwaway Postgres
-	@trap 'docker rm -f $(TEST_PG) >/dev/null' EXIT; \
-	docker run -d --rm --name $(TEST_PG) -e POSTGRES_PASSWORD=test \
+	@trap 'podman rm -f $(TEST_PG) >/dev/null' EXIT; \
+	podman run -d --rm --name $(TEST_PG) -e POSTGRES_PASSWORD=test \
 		-p 127.0.0.1:$(TEST_PG_PORT):5432 $(TEST_PG_IMAGE) >/dev/null; \
 	for _ in {1..30}; do \
-		docker exec $(TEST_PG) pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; \
+		podman exec $(TEST_PG) pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; \
 	done; \
 	cd $(APP_DIR) && DATABASE_URL=postgres://postgres:test@127.0.0.1:$(TEST_PG_PORT)/postgres \
 		go test -race -count=1 -tags=integration ./...
 
 .PHONY: app-image
 app-image: ## Build the app container image
-	docker build -t $(APP_IMAGE) $(APP_DIR)
+	@# The default OCI format drops the Dockerfile HEALTHCHECK.
+	podman build --format docker -t $(APP_IMAGE) $(APP_DIR)
 
 .PHONY: perms
 perms: ## Make mounted config files readable by container users

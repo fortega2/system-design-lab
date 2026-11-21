@@ -18,9 +18,10 @@ volumes:
   loki-data:
 
 services:
-  # Read-only gateway to the Docker API for Prometheus and Alloy service
-  # discovery and log shipping: only GET on /containers (including logs) and
-  # /networks is allowed; any write (stop, kill, exec...) is denied.
+  # Read-only gateway to the Docker-compatible API of rootless Podman for
+  # Prometheus and Alloy service discovery and log shipping: only GET on
+  # /containers (including logs) and /networks is allowed; any write (stop,
+  # kill, exec...) is denied.
   socket-proxy:
     image: lscr.io/linuxserver/socket-proxy:3.4.7
     environment:
@@ -29,7 +30,7 @@ services:
       ALLOW_LOGS: 1
       POST: 0
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${XDG_RUNTIME_DIR:?}/podman/podman.sock:/var/run/docker.sock:ro
     read_only: true
     tmpfs: [/run]
     networks: [docker-api]
@@ -49,21 +50,24 @@ services:
     depends_on: [socket-proxy]
 
   # Per-container CPU, memory and network. Needs privileged access to the
-  # host cgroups, so it is the only service mounting the Docker socket.
+  # host cgroups, so it is the only service mounting the Podman socket.
   cadvisor:
     image: ghcr.io/google/cadvisor:0.60.6
     command:
+      - --podman=unix:///var/run/podman/podman.sock
       - --docker_only=true
       - --housekeeping_interval=5s
       - --store_container_labels=false
       - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
     privileged: true
+    # Rootless containers get a private cgroup namespace: cAdvisor would only see itself.
+    cgroup: host
     devices: [/dev/kmsg]
     volumes:
       - /:/rootfs:ro
-      - /var/run:/var/run:ro
+      - ${XDG_RUNTIME_DIR:?}/podman/podman.sock:/var/run/podman/podman.sock:ro
       - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
+      - ${HOME:?}/.local/share/containers/storage:/var/lib/containers/storage:ro
       - /dev/disk/:/dev/disk:ro
     networks: [lab]
 
