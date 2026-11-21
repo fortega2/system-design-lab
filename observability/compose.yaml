@@ -42,6 +42,9 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=7d
       - --storage.tsdb.retention.size=2GB
+      # 3 scrapes, not 5m: after make down/up, series of the old containers
+      # (never marked stale) would otherwise add to the new ones for 5 minutes.
+      - --query.lookback-delta=15s
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus

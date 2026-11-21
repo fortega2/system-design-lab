@@ -364,7 +364,9 @@ Aparecieron en esta fase y van a volver a aparecer en todas:
    Prometheus sigue mostrando hasta 5 minutos las series de la IP vieja (más si
    `make down` también apagó Prometheus y no llegó a marcarlas como vencidas).
    Un `sum` las suma: en E5 aparecieron 30 conexiones con un pool de 20. Filtrar
-   por la `instance` actual en vez de esperar.
+   por la `instance` actual en vez de esperar. Desde la fase 1, Prometheus
+   corre con `--query.lookback-delta=15s` y las series viejas desaparecen a
+   los 15 s (antes, el panel de estados de HAProxy sumaba tres instancias).
 5. **k6 corre en la misma máquina.** Hay que confirmar que el host no esté al
    tope (`podman stats` o la CPU de todos los contenedores) antes de culpar al
    sistema. En E4, k6 llegó a usar 3,6 CPU.
