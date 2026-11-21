@@ -588,4 +588,133 @@ falso) y seguir atendiendo hasta que el balanceador deje de mandarle; el
 `SHUTDOWN_DELAY`: mayor que `fall × inter` más el timeout del check (acá
 3 × 2 s más margen: 10 s). Y nada de eso protege el estado en memoria.
 
-Pendientes: las preguntas abiertas de la fase 0.
+## E6 · ¿Escalar la app sube el techo?
+
+**Pregunta (abierta desde la fase 0).** Si el cuello de botella es Postgres,
+¿tres réplicas sirven más que una?
+
+**Hipótesis.** No: el techo queda en ~14.500 req/s porque Postgres a 1 CPU no
+da más. Con `PG_CPUS=2` el techo sube y el límite se mueve a otro lado.
+
+**Carga.** `constant.js` 30 s por corrida (`MAX_VUS=3000`), stack nuevo por
+configuración.
+
+**Resultado.**
+
+| Configuración | Carga | Servido | p50 | p95 | p99 | CPU Postgres | CPU app (total) | Esperas de pool/s | Descartadas |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 réplica | 15.000 | 14.290 | 63 ms | 130 ms | 165 ms | 1,00 | 0,86 | 14.264 | 18.197 |
+| 1 réplica | 18.000 | 14.383 | 187 ms | 232 ms | 265 ms | 0,99 | 0,95 | 14.494 | 104.639 |
+| 3 réplicas | 15.000 | 14.454 | 41 ms | 91 ms | 116 ms | 1,00 | 1,21 | 14.367 | 14.353 |
+| 3 réplicas | 18.000 | 14.443 | 155 ms | 311 ms | 379 ms | 1,00 | 1,25 | 14.588 | 101.956 |
+| 3 réplicas, `PG_CPUS=2` | 18.000 | **17.805** | 0,3 ms | 5 ms | 18 ms | 1,30 | 1,80 | 1.651 | 3.997 |
+| 3 réplicas, `PG_CPUS=2` | 24.000 | **22.491** | 21 ms | 115 ms | 173 ms | 1,61 | 1,79 | 19.248 | 41.444 |
+| 3 réplicas, `PG_CPUS=2` | 30.000 | 24.102 | 105 ms | 225 ms | 283 ms | 1,71 | 1,89 | 24.623 | 172.589 |
+
+1. **Tres réplicas no suben el techo.** Con una o con tres, lo servido queda en
+   ~14.300–14.450 req/s con Postgres al 100 % de su CPU. Una sola réplica usaba
+   menos de la mitad de sus 2 CPU: la app nunca fue el límite.
+2. **Más réplicas, más conexiones peleando por la misma CPU.** A 18.000, tres
+   réplicas (30 conexiones) tienen peor cola que una (10): p99 379 ms contra
+   265 ms. Mismo trabajo, más contención.
+3. **Duplicar la CPU de Postgres sube el techo ~68 %,** a unos 24.000 req/s. A
+   18.000 ya no hay cola (p50 0,3 ms). Arriba de 24.000 Postgres usa 1,6–1,7 de
+   sus 2 CPU con los pools llenos (30 conexiones en uso, 24 mil esperas por
+   segundo): no separé si el nuevo límite es el pool o Postgres. HAProxy (1,3
+   de 2 CPU) y k6 (3,7 CPU) empiezan a pesar.
+
+**Trampa de medición: `rate()` de cAdvisor con ventanas cortas.** cAdvisor
+publica cada muestra con el timestamp de su lectura, y las muestras guardadas
+quedan separadas 6,5–12 s aunque el scrape sea cada 5 s. Un `rate(...[10s])` a
+menudo tiene una sola muestra y no devuelve nada: la primera tanda de estas
+corridas dio la CPU de Postgres en 0 y 0,4 estando al tope. Con ventanas de
+20 s o más (Grafana usa `$__rate_interval`) no pasa.
+
+## E7 · ¿Cuántas réplicas entran antes de quedarse sin conexiones?
+
+**Pregunta (abierta desde la fase 0).** Cada réplica abre hasta 10 conexiones y
+Postgres acepta 50 (`max_connections`, con 3 reservadas para superusuarios).
+¿Cuántas réplicas entran?
+
+**Hipótesis.** 4 entran (40). Con 5 (50) alguna réplica no consigue su última
+conexión. Como `lab` es superusuario (lo crea así la imagen oficial con
+`POSTGRES_USER`), la app puede ocupar también las 3 reservadas y el exporter,
+que no lo es, quedaría afuera primero.
+
+**Carga.** `constant.js` a 18.000 req/s durante 30 s para llenar todos los
+pools, stack nuevo por corrida. Mientras corre, un `psql` como `lab` intenta
+contar conexiones cada 2 s.
+
+**Resultado.**
+
+| Réplicas | Conexiones de la app | Servido | 5xx | Rechazos en Postgres | Réplicas con errores | `psql` de diagnóstico |
+|---|---|---|---|---|---|---|
+| 4 | 40 | 13.888 req/s | 0 | 0 | ninguna | entra |
+| 5 | 50 | **10.660 req/s** | 1.203 | 1.239 | 1 de 5 | **no entra** (19 de 20 intentos) |
+| 6 | 60 | **6.016 req/s** | 3.360 | 3.393 | las 6 | **no entra** (19 de 20) |
+
+1. **Entran 4.** Con 5, la app más el exporter suman 51 contra un tope de 50, y
+   una réplica falla cada vez que intenta abrir su décima conexión: todos los
+   errores fueron suyos (500 en la app, `FATAL: sorry, too many clients already`
+   en Postgres). Con 6 fallan todas.
+2. **Quedarse sin conexiones tira el throughput, no solo da errores.** Con 5
+   réplicas se sirvió un 23 % menos que con 4, aunque solo fallaba una; con 6, un
+   57 % menos. Mi explicación, sin medir: cada intento rechazado no es gratis
+   (Postgres arranca un proceso, autentica y lo rechaza) y los requests de las
+   réplicas afectadas esperan esos intentos.
+3. **Con la app como superusuario, el administrador queda afuera.** Las 3
+   conexiones reservadas son para entrar a diagnosticar cuando todo está lleno,
+   pero la app también es superusuario y se las come: el `psql` no pudo entrar
+   en ningún momento con 5 o 6 réplicas, justo cuando hacía falta mirar.
+4. **El exporter no se apagó,** al contrario de lo que esperaba: ya tenía su
+   conexión abierta desde antes y la conservó (`pg_up` siempre en 1). Si se
+   reiniciara durante la saturación no podría volver a entrar (no lo probé).
+
+**Conclusión.** La cuenta a respetar es `réplicas × pool + exporter + margen
+para administración < max_connections - reservadas`, y la app tiene que usar un
+rol sin superusuario para que las reservadas sigan siendo del administrador.
+Con esta configuración el tope es 4 réplicas; para pasar de ahí hace falta un
+pooler delante de Postgres (PgBouncer, fase 2) que reparta muchas conexiones
+de clientes en pocas del servidor.
+
+## Conclusiones de la fase
+
+1. **HAProxy cuesta poco:** ~50 µs por request y menos de 1 CPU en el techo
+   (E1a). El balanceador nunca fue el límite.
+2. **El algoritmo importa cuando una réplica anda mal.** Con réplicas iguales,
+   roundrobin y leastconn empatan; con una lenta o congelada, leastconn deja de
+   alimentarla y es la mejora más grande de todas (E1b, E2).
+3. **Alguien tiene que cortar las esperas.** Un proceso congelado no puede
+   aplicar su propio timeout: lo hace el que llama (`timeout server`, checks
+   rápidos, `observe`). Y `/readyz` no debería depender de la base si hay
+   timeout de queries (E2, E3).
+4. **El estado en memoria no escala.** Las sticky sessions lo esconden mientras
+   nada cambie; una réplica que muere, un scale-up o un deploy lo rompen (E4, E5).
+5. **Un deploy sin cortes necesita drenaje:** avisar por `/readyz` y seguir
+   atendiendo hasta que el balanceador deje de mandar tráfico (E5).
+6. **Escalar la app no escala la base.** Ni el techo de requests ni las
+   conexiones crecen con las réplicas: lo marca Postgres (E6, E7).
+
+## Equivalentes en AWS
+
+| Lab | AWS |
+|---|---|
+| HAProxy | Application Load Balancer (HTTP) / Network Load Balancer (TCP) |
+| `server-template` + DNS de la red | Target groups con registro automático desde ECS o un Auto Scaling group |
+| Health checks a `/readyz` (`inter`, `fall`, `rise`) | Health checks del target group (intervalo, umbral de healthy/unhealthy) |
+| `SHUTDOWN_DELAY` + drenaje | Deregistration delay del target group (300 s por defecto) |
+| `STICKY=cookie` | Stickiness del ALB (cookie `AWSALB` por duración, o basada en una cookie de la app) |
+| `make rollout` | Rolling update de ECS (`minimumHealthyPercent` / `maximumPercent`) |
+| `max_connections` y el pool por réplica | Límite de conexiones de RDS según el tamaño de instancia; RDS Proxy como pooler |
+
+## Qué sigue
+
+**Fase 2: base de datos.** Postgres solo, después con PgBouncer, después con
+réplicas. Preguntas que deja esta fase:
+
+- ¿PgBouncer deja correr 6 o más réplicas sobre unas 20 conexiones reales, sin
+  el colapso del E7? ¿Cuánto cuesta en latencia?
+- Con un 90 % de lecturas, ¿réplicas de lectura suben el techo del E6 sin
+  agrandar el Postgres principal?
+- ¿Qué pasa con la consistencia cuando una escritura va al principal y la
+  lectura siguiente a una réplica atrasada?
