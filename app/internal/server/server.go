@@ -37,6 +37,7 @@ type Server struct {
 	logger   *slog.Logger
 	checks   map[string]ReadinessCheck
 	items    ItemStore
+	sessions *sessionStore
 	registry *prometheus.Registry
 	metrics  *httpMetrics
 	draining atomic.Bool
@@ -53,6 +54,7 @@ func New(d Deps) *Server {
 		logger:   d.Logger,
 		checks:   checks,
 		items:    d.Items,
+		sessions: newSessionStore(d.Registry, time.Now),
 		registry: d.Registry,
 		metrics:  newHTTPMetrics(d.Registry),
 	}
@@ -64,6 +66,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /slow", s.handleSlow)
+	mux.HandleFunc("POST /session", s.handleCreateSession)
+	mux.HandleFunc("POST /session/cart", s.handleAddToCart)
+	mux.HandleFunc("GET /session", s.handleGetSession)
 	mux.Handle("GET /metrics", promhttp.HandlerFor(s.registry, promhttp.HandlerOpts{Registry: s.registry}))
 	if s.items != nil {
 		mux.HandleFunc("GET /items/{id}", s.handleGetItem)
