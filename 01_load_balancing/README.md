@@ -29,7 +29,8 @@ fija cada cliente a una réplica con su propia cookie `SRV`), `SERVER_MAXCONN` (
 simultáneos por réplica, el resto espera en la cola de HAProxy), `LB_CPUS` (2),
 `READY_CHECK_DB` (`true`: `/readyz` hace ping a Postgres; `false`: no),
 `DB_TIMEOUT` (`0s`, sin límite: tope por query, incluida la espera del pool;
-al vencer, la app responde 504), las de
+al vencer, la app responde 504), `SHUTDOWN_DELAY` (`0s`: tiempo que la réplica
+sigue atendiendo con `/readyz` fallando después del `SIGTERM`), las de
 fallas del E2, y las de la fase 0 (`PG_CPUS`, `APP_CPUS`, `DB_MAX_CONNS`).
 
 Scripts de carga (`LOAD_SCRIPT`): `constant.js` (default, el de la fase 0) y
@@ -40,6 +41,11 @@ carritos perdidos).
 `BASE_URL=http://app:8080` le pega directo a la app sin pasar por HAProxy (con
 `APP_REPLICAS=1`, para comparar). Para agregar réplicas con el stack levantado:
 `podman compose -f 01_load_balancing/compose.yaml up -d --no-recreate --scale app=4 app`.
+Para un deploy gradual, `make rollout PHASE=01_load_balancing` reemplaza las
+réplicas de a una: levanta una nueva, espera a que HAProxy la vea UP y recién
+ahí frena una vieja (`STOP_GRACE=30` s antes del `SIGKILL`). Las réplicas nuevas
+toman el entorno del momento: `make rollout PHASE=01_load_balancing
+SHUTDOWN_DELAY=10s` despliega esa configuración.
 
 | Qué | Dónde |
 |---|---|

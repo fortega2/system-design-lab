@@ -29,6 +29,10 @@ services:
       READY_CHECK_DB: ${READY_CHECK_DB:-true}
       # 0s (no query timeout) is the phase 0 baseline; queries past it get a 504.
       DB_TIMEOUT: ${DB_TIMEOUT:-0s}
+      # Time serving with /readyz failing after SIGTERM, so HAProxy drains it (E5).
+      SHUTDOWN_DELAY: ${SHUTDOWN_DELAY:-0s}
+    # Above SHUTDOWN_DELAY + SHUTDOWN_TIMEOUT (10s), or the drain ends in SIGKILL.
+    stop_grace_period: 30s
     deploy:
       replicas: ${APP_REPLICAS:-3}
 

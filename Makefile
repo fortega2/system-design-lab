@@ -70,6 +70,11 @@ logs: ## Follow the phase stack logs
 load: perms ## Run the phase k6 script against the running stack (RATE=200 DURATION=5m MAX_VUS=500)
 	$(PHASE_COMPOSE) run --rm --no-deps k6 run /scripts/$(LOAD_SCRIPT)
 
+.PHONY: rollout
+rollout: ## Replace the phase app replicas one by one (phases with rollout.sh; e.g. SHUTDOWN_DELAY=10s)
+	@test -x $(PHASE)/rollout.sh || { echo "$(PHASE) has no rollout.sh" >&2; exit 1; }
+	$(PHASE)/rollout.sh
+
 .PHONY: diagrams
 diagrams: ## Render every NN_*/diagrams/*.d2 to SVG (needs d2 installed)
 	@command -v d2 >/dev/null || { echo "d2 not found: sudo pacman -S d2" >&2; exit 1; }
