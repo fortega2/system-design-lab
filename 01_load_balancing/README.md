@@ -502,4 +502,90 @@ viviendo en un solo proceso. Lo que lo resuelve es sacar el estado de la réplic
 réplica pueda atender a cualquier usuario. Ahí la persistencia queda como
 optimización (aprovechar una caché local), no como requisito.
 
-Pendientes: deploy gradual (E5) y las preguntas abiertas de la fase 0.
+## E5 · Deploy gradual
+
+**Pregunta.** ¿Se pueden reemplazar todas las réplicas sin que ningún usuario
+vea un error? ¿Qué tiene que hacer la app al apagarse, y qué puede tapar el
+balanceador?
+
+**Hipótesis.** Sin drenaje, al frenar cada réplica vieja falla lo que HAProxy le
+mande entre que la réplica cierra y que él se entera. Con `SHUTDOWN_DELAY` mayor
+que lo que tarda HAProxy en sacarla (3 checks fallidos con `inter 2s`), no falla
+nada. Ningún deploy salva el estado en memoria del E4.
+
+**Carga.** 3 réplicas, 200 req/s durante 90 s y, a los 20 s, `make rollout`:
+reemplaza las réplicas de a una (levanta una nueva, espera a que HAProxy la
+chequee bien, frena una vieja). Los errores se cuentan en el log de HAProxy,
+no en k6 (ver abajo).
+
+```bash
+make up PHASE=01_load_balancing SHUTDOWN_DELAY=10s
+make load PHASE=01_load_balancing RATE=200 DURATION=90s &
+sleep 20; make rollout PHASE=01_load_balancing SHUTDOWN_DELAY=10s
+```
+
+**Resultado.**
+
+| | Configuración | Errores en HAProxy | Fallas que vio k6 | Máx k6 | Duración del rollout |
+|---|---|---|---|---|---|
+| A | `SHUTDOWN_DELAY=0s` | **63** (503 tras 7–8 s) | 10 (+16 descartadas) | 8 s | 8 s |
+| B | `SHUTDOWN_DELAY=10s` | **0** | 0 | 162 ms | **40 s** |
+| C | `SHUTDOWN_DELAY=0s` + `REDISPATCH=1` | 0, pero **78 requests de ~2 s** | 0 | 2,08 s | 10 s |
+| D | B con `session.js` y `STICKY=cookie` | 0 | 0 | 1,9 ms | 38 s, **68 carritos perdidos** de 50 usuarios |
+
+1. **Sin drenaje, cada réplica frenada deja una ráfaga de 503 lentos.** En A los
+   63 errores caen en tres ventanas de ~0,5 s, justo al frenar cada vieja. La
+   app cierra enseguida y el contenedor desaparece, pero HAProxy le sigue
+   mandando requests hasta que el DNS deja de devolver su IP. Uno por réplica
+   recibe conexión rechazada (`SC`); el resto va a una IP que ya no existe, nadie
+   contesta, y espera `timeout connect` 2 s × 4 intentos (`sC`): 8 s para un 503.
+2. **Con 10 s de drenaje no falla nada.** Al recibir `SIGTERM` la réplica sigue
+   atendiendo con `/readyz` fallando; HAProxy la marca DOWN después de 3 checks
+   (unos 4–6 s, no lo medí exacto) y cuando la réplica cierra ya no le llega
+   tráfico. El precio es el tiempo: el rollout pasa de 8 a 40 s, 10 s por réplica.
+3. **El balanceador puede tapar el apagado brusco, a medias.** Con `REDISPATCH=1`
+   el reintento por fallo de conexión va a otra réplica: 0 fallas, pero 78
+   requests esperaron los 2 s del primer intento. Incluye POST (201): reintentar
+   es seguro porque la conexión nunca se abrió y el request no llegó a salir.
+   Sirve de red de seguridad, no reemplaza al drenaje.
+4. **El deploy borra todos los carritos, y algunos más de una vez.** En D no hubo
+   un solo error HTTP, pero se perdieron 68 carritos de 50 usuarios: al drenar una
+   réplica vieja, sus usuarios pasaron a las demás, entre ellas otras viejas que
+   después también se reemplazaron (una cuenta estimada, no medida por paso:
+   ~17, ~23 y ~28 usuarios por reemplazo suman 68). Es el E4
+   visto desde otro lado: con estado en memoria, cada deploy es una caída para el
+   usuario aunque las métricas HTTP digan 100 %.
+
+**k6 subestima los errores.** En A, HAProxy registró 63 respuestas 503 y k6
+solo 10 fallas. Es la capa de reintentos del E2: HAProxy cierra la conexión del
+cliente sin mandar el 503, el cliente HTTP de Go reenvía en silencio los `GET`
+por otra conexión, y solo los `POST` llegan a k6 como error. Lo que sí delata
+el problema en k6 es la latencia máxima de 8 s y las iteraciones descartadas.
+
+**En qué me equivoqué: una réplica nueva entra antes del primer check.** La
+primera versión de `rollout.sh` esperaba a que HAProxy contara N+1 servidores
+UP, y se cumplía en medio segundo. En las stats, un slot que el DNS acaba de
+llenar aparece `UP 1/3 INI`: HAProxy lo pone en servicio en cuanto tiene IP
+("UP/READY (resolves again)"), y el primer check bien llega ~3 s después. Con
+esta app no rompe nada porque arranca en milisegundos, pero una que tarde en
+calentar recibiría tráfico antes de estar lista. Se corrige con
+`init-state fully-down` en el `server-template` (entra recién con `rise` checks
+bien); no lo apliqué para no cambiar la línea base. El script ahora espera a
+que la réplica nueva, por su IP, pase un check `L7OK`.
+
+**Conclusión.**
+
+| | Sin drenaje | Drenaje en la app | Reintento en el balanceador |
+|---|---|---|---|
+| Errores | ráfaga de 503 por réplica | ninguno | ninguno |
+| Latencia | requests de 8 s | normal | requests de 2 s |
+| Duración del deploy | segundos | `SHUTDOWN_DELAY` por réplica | segundos |
+| Depende de | — | que la app maneje `SIGTERM` | que el fallo sea de conexión |
+
+Para no cortar tráfico, la réplica tiene que avisar que se va (`/readyz` en
+falso) y seguir atendiendo hasta que el balanceador deje de mandarle; el
+`stop_grace_period` tiene que cubrir ese tiempo más el cierre. Elegir
+`SHUTDOWN_DELAY`: mayor que `fall × inter` más el timeout del check (acá
+3 × 2 s más margen: 10 s). Y nada de eso protege el estado en memoria.
+
+Pendientes: las preguntas abiertas de la fase 0.
