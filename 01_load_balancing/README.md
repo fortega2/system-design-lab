@@ -404,5 +404,96 @@ una dependencia que se sabe caída), normalmente con `Retry-After`. Un `GET` con
 Mejora pendiente: cuando la app no puede ni conectarse a la base (el DNS no
 encuentra `postgres`), hoy responde 500; lo correcto sería 503.
 
-Pendientes: estado en memoria y sticky sessions (E4), deploy gradual (E5), y
-las preguntas abiertas de la fase 0.
+## E4 · Estado en memoria y sticky sessions
+
+**Pregunta.** La app guarda un carrito en la memoria de la réplica que creó la
+sesión (`POST /session`, `POST /session/cart`). ¿Qué pasa cuando el balanceador
+manda al usuario a otra réplica? ¿Las sticky sessions lo resuelven, y a qué
+costo?
+
+**Hipótesis.** Sin persistencia, roundrobin manda ~2/3 de los requests a una
+réplica que no tiene la sesión. Las sticky sessions lo arreglan mientras nada
+cambie, pero no salvan el estado cuando una réplica muere, y atan la carga a
+las réplicas que ya estaban.
+
+**Carga.** 3 réplicas, `session.js` a 200 req/s durante 60 s, 50 usuarios que
+vuelven cada ~100 ms y suman un item por vez. Si el carrito que devuelve la app
+no es el esperado (404 o cuenta distinta), el usuario lo perdió y crea otro.
+Cada corrida arranca con réplicas nuevas.
+
+```bash
+make up PHASE=01_load_balancing STICKY=cookie   # o LB_ALGO=source, LB_ALGO="hash req.cook(lab_sid)"
+make load PHASE=01_load_balancing LOAD_SCRIPT=session.js RATE=200 DURATION=60s
+```
+
+**Resultado.**
+
+| | Persistencia | Carritos OK | Perdidos | Sesiones creadas | Sesiones en memoria al final | Requests por réplica |
+|---|---|---|---|---|---|---|
+| 1 | ninguna (roundrobin) | **33,3 %** | 7.973 | 8.023 | **7.893** (2.743 / 2.651 / 2.499) | parejo, 332 req/s en total |
+| 2 | `STICKY=cookie` | **100 %** | 0 | 50 | 17 / 17 / 16 | 4.135 / 4.109 / 3.931 |
+| 3 | `LB_ALGO=source` | 100 % | 0 | 50 | **50 / 0 / 0** | **12.052** / 52 / 51 |
+| 4 | `hash req.cook(lab_sid)` | 99,15 % | 101 | 151 | 47 / 53 / 51 | parejo |
+| 5 | cookie + `podman kill` de una réplica a los 20 s | 99,86 % | **16** | 66 | 25 / 25 (la muerta tenía 16) | — |
+| 6 | cookie + scale a 4 réplicas a los 20 s | 100 % | 0 | 50 | 17 / 16 / 17 / **0** | la nueva: **29** (solo health checks) |
+
+1. **Sin persistencia se pierde el carrito en 2 de cada 3 requests**, justo lo
+   que da roundrobin con 3 réplicas. Y cuesta más de lo que parece: cada pérdida
+   obliga a crear otra sesión, así que 200 req/s de usuarios se vuelven 332, y
+   cada sesión abandonada queda **huérfana** en la memoria de su réplica hasta el
+   TTL de 10 minutos: 7.893 sesiones vivas para 50 usuarios. En una app real que
+   crea un carrito vacío en silencio en vez de responder 404, el usuario solo
+   vería que su carrito se vacía.
+2. **La cookie de HAProxy lo resuelve por completo** mientras las réplicas no
+   cambien: 0 pérdidas, 50 sesiones, ~17 usuarios por réplica. HAProxy agrega
+   su propia cookie `SRV` (derivada de la IP:puerto de la réplica, `dynamic`) y
+   la app no se entera.
+3. **Por IP de origen, todo va a una réplica.** Los 50 usuarios salen de la IP
+   de k6, como pasa con usuarios detrás de un NAT, un proxy corporativo u otro
+   balanceador: la persistencia es perfecta y el balanceo, nulo.
+4. **El hash de la cookie de la app llega tarde.** El `POST /session` no trae
+   cookie (o trae la de la sesión vieja), así que la sesión se crea en una
+   réplica que no es la que después elige el hash con el id nuevo. Acierta 1
+   de cada 3 veces: ~2 intentos fallidos por usuario, 50 × 2 ≈ 101 pérdidas,
+   y otras tantas huérfanas. Para que el hash sirva, la clave tiene que
+   existir antes que el estado (un id de usuario, no uno que genera la réplica).
+5. **Sticky no salva el estado.** Al matar una réplica se perdieron sus 16
+   carritos de golpe: 14 como 404 en la réplica a la que HAProxy los movió, y 2
+   que estaban en vuelo y fallaron después de 8 s (los reintentos contra la IP
+   muerta del E2). Los usuarios se repartieron en las dos que quedaron, 25 y 25.
+6. **Escalar no ayuda a los usuarios que ya están.** La cuarta réplica terminó
+   sin una sola sesión y con 29 requests, todos health checks: cada usuario
+   sigue pegado a su réplica. Agregar capacidad solo sirve para usuarios nuevos,
+   así que una réplica saturada lo sigue estando hasta que sus sesiones expiran.
+
+**En qué me equivoqué: el generador también puede ser sticky.** La primera
+versión de `session.js` no tenía tiempo de espera entre acciones, y sin
+persistencia se perdía solo el 2 % de los carritos. k6 despachaba los 50 VUs
+siempre en el mismo orden, y un usuario que perdía su carrito hacía dos
+requests en la misma iteración (el `add` fallido y el `create` nuevo): cada
+vuelta sumaba 51 requests, múltiplo de 3, y roundrobin pegaba a los otros 49
+usuarios a su réplica por casualidad. El único que perdía quedaba atrapado para
+siempre: 4 pérdidas por segundo exactas. Con `THINK_MS` aleatorio el orden se
+desarma y aparece el 67 % real. Un cliente demasiado regular puede esconder
+justo lo que se quiere medir.
+
+**Conclusión.**
+
+| | Sin persistencia | Cookie del balanceador | IP de origen | Hash de la sesión |
+|---|---|---|---|---|
+| Carritos perdidos | 2 de cada 3 | 0 | 0 | uno o dos por usuario al crear la sesión |
+| Reparto de carga | parejo | parejo al arrancar | todo a una réplica | parejo |
+| Réplica que muere | — | pierde sus sesiones | pierde sus sesiones | pierde sus sesiones |
+| Réplica nueva | recibe carga | solo usuarios nuevos | remapea casi todo* | remapea casi todo* (y se pierden) |
+
+\* No medido: con el `hash-type map-based` por defecto, la documentación de
+HAProxy dice que cambiar la cantidad de servidores redistribuye la mayoría de
+las claves; `consistent` movería solo una parte.
+
+Las sticky sessions esconden el problema, no lo resuelven: el estado sigue
+viviendo en un solo proceso. Lo que lo resuelve es sacar el estado de la réplica
+(a Postgres, o a un Redis compartido en la fase de caché) para que cualquier
+réplica pueda atender a cualquier usuario. Ahí la persistencia queda como
+optimización (aprovechar una caché local), no como requisito.
+
+Pendientes: deploy gradual (E5) y las preguntas abiertas de la fase 0.
