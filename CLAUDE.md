@@ -1,8 +1,15 @@
 # system-design-lab
 
-Hands-on system design lab: each phase builds a small architecture with Docker
+Hands-on system design lab: each phase builds a small architecture with
 Compose, puts load on it, breaks it on purpose and observes the failure. The
 roadmap lives in `system_design_lab.md` (local only, excluded from git).
+
+## Container runtime
+
+Rootless Podman, never Docker: use `podman` and `podman compose` (Docker
+Compose as provider, talking to the user socket
+`$XDG_RUNTIME_DIR/podman/podman.sock`). socket-proxy and cAdvisor mount that
+socket. Image builds need `--format docker` to keep the `HEALTHCHECK`.
 
 ## Layout
 

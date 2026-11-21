@@ -29,9 +29,10 @@ D2 from current docs (Context7), never from memory. A hook validates every
 
 - `lab`: phase services, Prometheus, Loki, Alloy, cAdvisor.
 - `obs`: Grafana, Prometheus, Loki. Grafana is not on `lab`.
-- `docker-api` (internal): socket-proxy, Prometheus and Alloy only. The
-  container list it serves includes every container's environment (secrets),
-  so nothing else may join it.
+- `docker-api` (internal): socket-proxy, Prometheus and Alloy only. It serves
+  the Docker-compatible API of rootless Podman, and its container list
+  includes every container's environment (secrets), so nothing else may join
+  it.
 - Grafana: anonymous Admin, bound to 127.0.0.1, with
   `GF_SERVER_DOMAIN=localhost` and `GF_SERVER_ENFORCE_DOMAIN=true` against DNS
   rebinding.

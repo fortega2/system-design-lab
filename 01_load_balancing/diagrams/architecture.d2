@@ -17,7 +17,7 @@ phase: "Fase 1 · lab-01-load-balancing" {
 
   k6: "k6\nconstant-arrival-rate\nRATE req/s (make load)"
 
-  haproxy: "HAProxy\nLB_ALGO: roundrobin | leastconn\nserver-template app1..N\nresuelve réplicas por DNS de Docker"
+  haproxy: "HAProxy\nLB_ALGO: roundrobin | leastconn\nserver-template app1..N\nresuelve réplicas por DNS\n(aardvark-dns)"
 
   app: "app (Go) × 3\ndeploy.replicas\nAPP_CPUS (2) · 256 MB c/u\npool de 10 conexiones c/u\nREADY_CHECK_DB: true | false" {
     style.multiple: true
@@ -51,11 +51,11 @@ obs: "Observabilidad (compartida)" {
   grafana -> loki: "LogQL" {class: obs}
 }
 
-host: "Docker host" {
+host: "Podman rootless" {
   direction: right
 
   proxy: "socket-proxy\nsolo lectura"
-  sock: "docker.sock" {
+  sock: "podman.sock\nAPI compatible\ncon Docker" {
     shape: hexagon
   }
   proxy -> sock

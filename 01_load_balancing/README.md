@@ -10,6 +10,10 @@ Líneas sólidas: el camino de un request. Punteadas: observabilidad y health
 checks. Fuente en [`diagrams/architecture.d2`](diagrams/architecture.d2)
 (`make diagrams`).
 
+> Las corridas de E1 a E3 se midieron con Docker. Desde `da2ec21` el lab corre
+> en Podman rootless (otra red, otro DNS y un proceso `conmon` por contenedor):
+> antes de comparar contra estos números, repetir una corrida base con Podman.
+
 ## Cómo correrla
 
 ```bash
@@ -30,7 +34,7 @@ Scripts de carga (`LOAD_SCRIPT`): `constant.js` (default, el de la fase 0) y
 `slow.js` (`/slow` bimodal: `SLOW_RATIO=0.1 FAST_MS=10 SLOW_MS=500`).
 `BASE_URL=http://app:8080` le pega directo a la app sin pasar por HAProxy (con
 `APP_REPLICAS=1`, para comparar). Para agregar réplicas con el stack levantado:
-`docker compose -f 01_load_balancing/compose.yaml up -d --no-recreate --scale app=4 app`.
+`podman compose -f 01_load_balancing/compose.yaml up -d --no-recreate --scale app=4 app`.
 
 | Qué | Dónde |
 |---|---|
@@ -44,16 +48,16 @@ vacía.
 ## Cómo descubre HAProxy las réplicas
 
 `server-template app 6 app:8080` crea seis slots (`app1`…`app6`) y los llena con
-las IPs que devuelve el DNS de Docker para `app`. Los slots sin IP quedan en
+las IPs que devuelve el DNS de la red (aardvark-dns en Podman) para `app`. Los slots sin IP quedan en
 MAINT. Dos consecuencias que se vieron al armarla:
 
 - **Los nombres no coinciden.** El slot `app3` de HAProxy puede ser el container
   `app-2`: el orden lo pone la respuesta DNS, no compose.
 - **Una réplica parada sale por DNS, no por health check.** Al hacer
-  `docker kill` de una réplica, Docker la borra del DNS y HAProxy la pasa a MAINT
+  `podman kill` de una réplica, Podman la borra del DNS y HAProxy la pasa a MAINT
   ("No IP for server") sin esperar a que fallen los checks. El health check
   (`inter 2s fall 3`) solo decide cuando el proceso sigue en el DNS pero no
-  responde bien, por ejemplo con `docker pause`.
+  responde bien, por ejemplo con `podman pause`.
 
 ## Cómo medir latencia en esta fase
 

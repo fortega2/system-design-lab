@@ -10,6 +10,10 @@ algo a propósito.
 Líneas sólidas: el camino de un request. Punteadas: observabilidad. Fuente en
 [`diagrams/architecture.d2`](diagrams/architecture.d2) (`make diagrams`).
 
+> Las corridas de E1 a E5 se midieron con Docker. Desde `da2ec21` el lab corre
+> en Podman rootless (otra red, otro DNS y un proceso `conmon` por contenedor):
+> antes de comparar contra estos números, repetir una corrida base con Podman.
+
 ## Cómo correrla
 
 ```bash
@@ -34,7 +38,7 @@ requests por segundo pase lo que pase, 90% `GET /items/{id}` y 10%
 `POST /items`. Si el sistema se pone lento, los requests se acumulan en vez de
 bajar la carga sin que nadie lo note.
 
-Para empezar con la base vacía: `make down && docker volume rm lab-00-base_postgres-data`.
+Para empezar con la base vacía: `make down && podman volume rm lab-00-base_postgres-data`.
 Hace falta una vez para que exista el usuario `exporter`: los scripts de inicio
 (`observability/postgres/init.sh`, que aplica `app/schema` y el rol de
 monitoreo) solo corren cuando se crea el volumen.
@@ -362,14 +366,14 @@ Aparecieron en esta fase y van a volver a aparecer en todas:
    Un `sum` las suma: en E5 aparecieron 30 conexiones con un pool de 20. Filtrar
    por la `instance` actual en vez de esperar.
 5. **k6 corre en la misma máquina.** Hay que confirmar que el host no esté al
-   tope (`docker stats` o la CPU de todos los contenedores) antes de culpar al
+   tope (`podman stats` o la CPU de todos los contenedores) antes de culpar al
    sistema. En E4, k6 llegó a usar 3,6 CPU.
-6. **`docker compose run` recrea las dependencias si cambió su configuración.**
+6. **`podman compose run` recrea las dependencias si cambió su configuración.**
    `make up PG_CPUS=0.5` seguido de un `make load` sin esa variable recreaba
    Postgres en silencio con el valor por defecto, justo antes de la carga. Se
    detectó porque Postgres usaba 1,0 CPU con un límite de 0,5. Por eso `make
    load` usa `--no-deps`. Antes de interpretar una corrida, verificar los
-   límites reales (`docker inspect ... NanoCpus`).
+   límites reales (`podman inspect ... NanoCpus`).
 7. **La leyenda `mean` de Grafana promedia todo el rango visible.** Incluye los
    minutos sin carga entre corridas: "DB pool: waits/s" mostraba ~13k cuando
    la meseta de la corrida era 25k. Por eso las leyendas del dashboard muestran

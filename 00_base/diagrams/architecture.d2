@@ -46,11 +46,11 @@ obs: "Observabilidad (compartida)" {
   grafana -> loki: "LogQL" {class: obs}
 }
 
-host: "Docker host" {
+host: "Podman rootless" {
   direction: right
 
   proxy: "socket-proxy\nsolo lectura"
-  sock: "docker.sock" {
+  sock: "podman.sock\nAPI compatible\ncon Docker" {
     shape: hexagon
   }
   proxy -> sock
