@@ -36,6 +36,8 @@ services:
     image: haproxy:3.4.7-alpine
     environment:
       LB_ALGO: ${LB_ALGO:-roundrobin}
+      # cookie: HAProxy pins each client to a replica (E4); none: no persistence.
+      STICKY: ${STICKY:-none}
       SERVER_MAXCONN: ${SERVER_MAXCONN:-0}
       TIMEOUT_SERVER: ${TIMEOUT_SERVER:-60s}
       CHECK_INTER: ${CHECK_INTER:-2s}

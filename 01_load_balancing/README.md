@@ -23,7 +23,9 @@ make down PHASE=01_load_balancing
 ```
 
 Perillas sin editar el compose: `APP_REPLICAS` (3), `LB_ALGO`
-(`roundrobin` | `leastconn`), `SERVER_MAXCONN` (0, sin límite: requests
+(`roundrobin` | `leastconn` | `source` | `"hash req.cook(lab_sid)"`: cualquier
+algoritmo de `balance`, con argumentos), `STICKY` (`none` | `cookie`: HAProxy
+fija cada cliente a una réplica con su propia cookie `SRV`), `SERVER_MAXCONN` (0, sin límite: requests
 simultáneos por réplica, el resto espera en la cola de HAProxy), `LB_CPUS` (2),
 `READY_CHECK_DB` (`true`: `/readyz` hace ping a Postgres; `false`: no),
 `DB_TIMEOUT` (`0s`, sin límite: tope por query, incluida la espera del pool;
@@ -31,7 +33,10 @@ al vencer, la app responde 504), las de
 fallas del E2, y las de la fase 0 (`PG_CPUS`, `APP_CPUS`, `DB_MAX_CONNS`).
 
 Scripts de carga (`LOAD_SCRIPT`): `constant.js` (default, el de la fase 0) y
-`slow.js` (`/slow` bimodal: `SLOW_RATIO=0.1 FAST_MS=10 SLOW_MS=500`).
+`slow.js` (`/slow` bimodal: `SLOW_RATIO=0.1 FAST_MS=10 SLOW_MS=500`) y
+`session.js` (`USERS=50` usuarios que vuelven cada ~`THINK_MS=100` ms y suman items a
+un carrito guardado en la memoria de una réplica; `sessions_lost` cuenta los
+carritos perdidos).
 `BASE_URL=http://app:8080` le pega directo a la app sin pasar por HAProxy (con
 `APP_REPLICAS=1`, para comparar). Para agregar réplicas con el stack levantado:
 `podman compose -f 01_load_balancing/compose.yaml up -d --no-recreate --scale app=4 app`.
