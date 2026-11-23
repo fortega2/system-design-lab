@@ -1,0 +1,97 @@
+# No explicit colors: they would not follow the dark theme.
+
+direction: down
+
+classes: {
+  obs: {
+    style.stroke-dash: 4
+  }
+  repl: {
+    style.stroke-width: 3
+  }
+}
+
+you: "Vos (navegador / curl)" {
+  shape: person
+}
+
+phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
+  direction: right
+
+  k6: "k6\nconstant-arrival-rate\nRATE req/s (make load)"
+
+  haproxy: "HAProxy\n(de la fase 1)\nserver-template app1..N"
+
+  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario;\ncambio de app pendiente)\nDB_VIA: direct | pgbouncer" {
+    style.multiple: true
+  }
+
+  pgbouncer: "PgBouncer\npool_mode transaction\nmax_prepared_statements 200\nlab → primario\nlab_ro → replica1,replica2\n(round-robin, no saltea\nun host caído)"
+
+  db: "Postgres 18 · 1 CPU · 512 MB · max_connections 50 c/u" {
+    direction: right
+
+    primary: "primario\nescrituras + lecturas\nsin DATABASE_READ_URL" {
+      shape: cylinder
+    }
+    replica1: "replica1\nhot standby\nsolo lectura" {
+      shape: cylinder
+    }
+    replica2: "replica2\nhot standby\nsolo lectura" {
+      shape: cylinder
+    }
+
+    primary -> replica1: "streaming WAL\nasíncrono" {class: repl}
+    primary -> replica2: "streaming WAL\nasíncrono" {class: repl}
+  }
+
+  pg_exporter: "postgres-exporter\nlag: pg_stat_replication (primario)\ny replay timestamp (réplicas)"
+  pgb_exporter: "pgbouncer-exporter\ncl_waiting · maxwait · pools"
+
+  k6 -> haproxy: "HTTP keep-alive\n90% GET · 10% POST"
+  haproxy -> app: "reparte requests"
+  app -> pgbouncer: "DB_VIA=pgbouncer\npgx pools"
+  app -> db.primary: "DB_VIA=direct\nescrituras (y lecturas)"
+  app -> db.replica1: "DB_VIA=direct\nlecturas (un solo host)" {style.stroke-dash: 2}
+  pgbouncer -> db.primary: "pocas conexiones\nreales"
+  pgbouncer -> db.replica1: "lab_ro"
+  pgbouncer -> db.replica2: "lab_ro"
+  pg_exporter -> db: "pg_stat_* de\ncada nodo" {class: obs}
+  pgb_exporter -> pgbouncer: "SHOW POOLS / STATS" {class: obs}
+}
+
+obs: "Observabilidad (compartida)" {
+  direction: right
+
+  prometheus: "Prometheus\nscrape cada 5s"
+  cadvisor: "cAdvisor\nCPU y memoria\npor contenedor"
+  alloy: "Alloy"
+  loki: "Loki"
+  grafana: "Grafana\ndashboard Lab overview"
+
+  prometheus -> cadvisor: "scrape" {class: obs}
+  alloy -> loki: "push logs" {class: obs}
+  grafana -> prometheus: "PromQL" {class: obs}
+  grafana -> loki: "LogQL" {class: obs}
+}
+
+host: "Podman rootless" {
+  direction: right
+
+  proxy: "socket-proxy\nsolo lectura"
+  sock: "podman.sock\nAPI compatible\ncon Docker" {
+    shape: hexagon
+  }
+  proxy -> sock
+}
+
+you -> phase.haproxy: ":8080"
+you -> obs.grafana: ":3000"
+
+obs.prometheus -> phase.app: "scrape /metrics\nde cada réplica" {class: obs}
+obs.prometheus -> phase.haproxy: "scrape /metrics" {class: obs}
+obs.prometheus -> phase.pg_exporter: "scrape" {class: obs}
+obs.prometheus -> phase.pgb_exporter: "scrape" {class: obs}
+obs.prometheus -> host.proxy: "descubre\ncontenedores" {class: obs}
+obs.alloy -> host.proxy: "lee logs de\ncontenedores" {class: obs}
+obs.cadvisor -> host: "lee cgroups\n(privilegiado)" {class: obs}
