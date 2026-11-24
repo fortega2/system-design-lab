@@ -23,6 +23,16 @@ services:
     # Single-threaded: CPU at 1.0 means PgBouncer is the bottleneck, not Postgres.
     cpus: 1
     mem_limit: 64m
+    environment:
+      PGB_POOL_SIZE: ${PGB_POOL_SIZE:-10}
+    # PgBouncer reads no env vars: patch a copy of the mounted ini.
+    command:
+      - sh
+      - -c
+      - >-
+        sed "s/^default_pool_size = .*/default_pool_size = $$PGB_POOL_SIZE/"
+        /etc/pgbouncer/pgbouncer.ini > /tmp/pgbouncer.ini
+        && exec /usr/bin/pgbouncer /tmp/pgbouncer.ini
     volumes:
       # A mounted ini makes the image entrypoint skip its env-based generation.
       - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
