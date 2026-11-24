@@ -1,0 +1,73 @@
+# Phase 2: the phase 1 stack with PgBouncer between the app and Postgres.
+name: lab-02-database
+
+include:
+  - ../observability/compose.yaml
+
+volumes:
+  postgres-data:
+
+services:
+  postgres:
+    extends:
+      file: ../00_base/compose.yaml
+      service: postgres
+
+  postgres-exporter:
+    extends:
+      file: ../00_base/compose.yaml
+      service: postgres-exporter
+
+  pgbouncer:
+    image: docker.io/edoburu/pgbouncer:v1.26.1-p0
+    # Single-threaded: CPU at 1.0 means PgBouncer is the bottleneck, not Postgres.
+    cpus: 1
+    mem_limit: 64m
+    volumes:
+      # A mounted ini makes the image entrypoint skip its env-based generation.
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -p, "5432", -U, exporter, -d, pgbouncer]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [lab]
+
+  pgbouncer-exporter:
+    image: quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1
+    command:
+      - --pgBouncer.connectionString=postgres://exporter:exporter@pgbouncer:5432/pgbouncer?sslmode=disable
+    cpus: 0.25
+    mem_limit: 64m
+    labels:
+      lab.scrape: "true"
+      lab.metrics_port: "9127"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    networks: [lab]
+
+  app:
+    extends:
+      file: ../01_load_balancing/compose.yaml
+      service: app
+    environment:
+      # postgres: direct (baseline); pgbouncer: through the pooler.
+      DATABASE_URL: postgres://lab:lab@${DB_VIA:-postgres}:5432/lab
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+
+  haproxy:
+    extends:
+      file: ../01_load_balancing/compose.yaml
+      service: haproxy
+
+  k6:
+    extends:
+      file: ../01_load_balancing/compose.yaml
+      service: k6

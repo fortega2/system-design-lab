@@ -22,7 +22,7 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
 
   haproxy: "HAProxy\n(de la fase 1)\nserver-template app1..N"
 
-  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario;\ncambio de app pendiente)\nDB_VIA: direct | pgbouncer" {
+  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario;\ncambio de app pendiente)\nDB_VIA: postgres | pgbouncer" {
     style.multiple: true
   }
 
@@ -51,8 +51,8 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
   k6 -> haproxy: "HTTP keep-alive\n90% GET · 10% POST"
   haproxy -> app: "reparte requests"
   app -> pgbouncer: "DB_VIA=pgbouncer\npgx pools"
-  app -> db.primary: "DB_VIA=direct\nescrituras (y lecturas)"
-  app -> db.replica1: "DB_VIA=direct\nlecturas (un solo host)" {style.stroke-dash: 2}
+  app -> db.primary: "DB_VIA=postgres\nescrituras (y lecturas)"
+  app -> db.replica1: "DB_VIA=postgres\nlecturas (un solo host)" {style.stroke-dash: 2}
   pgbouncer -> db.primary: "pocas conexiones\nreales"
   pgbouncer -> db.replica1: "lab_ro"
   pgbouncer -> db.replica2: "lab_ro"
