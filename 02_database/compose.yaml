@@ -6,17 +6,73 @@ include:
 
 volumes:
   postgres-data:
+  replica1-data:
+  replica2-data:
+
+x-replica: &replica
+  extends:
+    file: ../00_base/compose.yaml
+    service: postgres
+  entrypoint: [/lab/replica/entrypoint.sh]
+  cpus: ${REPLICA_CPUS:-1}
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+x-replica-exporter: &replica-exporter
+  extends:
+    file: ../00_base/compose.yaml
+    service: postgres-exporter
 
 services:
+  # The primary: every write, and every read until DATABASE_READ_URL is set.
   postgres:
     extends:
       file: ../00_base/compose.yaml
       service: postgres
+    volumes:
+      - ./primary/replication.sh:/docker-entrypoint-initdb.d/010_replication.sh:ro
 
   postgres-exporter:
     extends:
       file: ../00_base/compose.yaml
       service: postgres-exporter
+
+  # Async streaming hot standbys; same max_connections as the primary, which a
+  # standby requires.
+  replica1:
+    <<: *replica
+    environment:
+      PGPASSWORD: replicator
+      REPLICA_SLOT: replica1
+    volumes:
+      - ./replica:/lab/replica:ro
+      - replica1-data:/var/lib/postgresql
+
+  replica2:
+    <<: *replica
+    environment:
+      PGPASSWORD: replicator
+      REPLICA_SLOT: replica2
+    volumes:
+      - ./replica:/lab/replica:ro
+      - replica2-data:/var/lib/postgresql
+
+  postgres-exporter-replica1:
+    <<: *replica-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://exporter:exporter@replica1:5432/lab?sslmode=disable
+    depends_on:
+      replica1:
+        condition: service_healthy
+
+  postgres-exporter-replica2:
+    <<: *replica-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://exporter:exporter@replica2:5432/lab?sslmode=disable
+    depends_on:
+      replica2:
+        condition: service_healthy
 
   pgbouncer:
     image: docker.io/edoburu/pgbouncer:v1.26.1-p0
