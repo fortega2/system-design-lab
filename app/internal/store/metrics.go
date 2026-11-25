@@ -14,14 +14,19 @@ type poolMetric struct {
 	value     func(*pgxpool.Stat) float64
 }
 
-// PoolCollector exports the connection pool state. It holds no state of its
-// own: each scrape reads a fresh pool.Stat().
+// namedPool is a pool and the value of its "pool" label.
+type namedPool struct {
+	name string
+	pool *pgxpool.Pool
+}
+
+// PoolCollector exports each pool's Stat() on every scrape, labeled pool="write|read".
 type PoolCollector struct {
-	pool    *pgxpool.Pool
+	pools   []namedPool
 	metrics []poolMetric
 }
 
-// Collector returns a Prometheus collector for the store's connection pool.
+// Collector returns a Prometheus collector for the store's connection pools.
 //
 // Pool saturation (Phase 2): db_pool_acquired_conns == db_pool_max_conns and
 //
@@ -32,14 +37,20 @@ type PoolCollector struct {
 //	rate(db_pool_empty_acquire_wait_seconds_total[1m])
 func (s *Store) Collector() *PoolCollector {
 	gauge := func(name, help string, v func(*pgxpool.Stat) float64) poolMetric {
-		return poolMetric{prometheus.NewDesc(name, help, nil, nil), prometheus.GaugeValue, v}
+		return poolMetric{prometheus.NewDesc(name, help, []string{"pool"}, nil), prometheus.GaugeValue, v}
 	}
 	counter := func(name, help string, v func(*pgxpool.Stat) float64) poolMetric {
-		return poolMetric{prometheus.NewDesc(name, help, nil, nil), prometheus.CounterValue, v}
+		return poolMetric{prometheus.NewDesc(name, help, []string{"pool"}, nil), prometheus.CounterValue, v}
+	}
+
+	// Without a read pool, write serves reads too: export it once.
+	pools := []namedPool{{"write", s.write}}
+	if s.hasReadPool() {
+		pools = append(pools, namedPool{"read", s.read})
 	}
 
 	return &PoolCollector{
-		pool: s.pool,
+		pools: pools,
 		metrics: []poolMetric{
 			gauge("db_pool_max_conns", "Maximum size of the connection pool.",
 				func(st *pgxpool.Stat) float64 { return float64(st.MaxConns()) }),
@@ -72,8 +83,10 @@ func (c *PoolCollector) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect implements prometheus.Collector.
 func (c *PoolCollector) Collect(ch chan<- prometheus.Metric) {
-	st := c.pool.Stat()
-	for _, m := range c.metrics {
-		ch <- prometheus.MustNewConstMetric(m.desc, m.valueType, m.value(st))
+	for _, p := range c.pools {
+		st := p.pool.Stat()
+		for _, m := range c.metrics {
+			ch <- prometheus.MustNewConstMetric(m.desc, m.valueType, m.value(st), p.name)
+		}
 	}
 }

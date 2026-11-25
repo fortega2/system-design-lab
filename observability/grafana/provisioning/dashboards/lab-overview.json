@@ -1664,7 +1664,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "DB pool: acquired vs max",
-      "description": "Connections in use per instance against the pool size. Touching max means requests start queueing for a connection.",
+      "description": "Connections in use per instance and pool against each pool's size. Touching max means requests queue for a connection.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1681,8 +1681,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (container) (db_pool_acquired_conns{service=~\"$service\", container=~\"$container\"})",
-          "legendFormat": "{{container}}",
+          "expr": "sum by (container, pool) (db_pool_acquired_conns{service=~\"$service\", container=~\"$container\"})",
+          "legendFormat": "{{container}} {{pool}}",
           "refId": "A",
           "range": true
         },
@@ -1785,8 +1785,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (container) (rate(db_pool_empty_acquires_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval]))",
-          "legendFormat": "{{container}}",
+          "expr": "sum by (container, pool) (rate(db_pool_empty_acquires_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval]))",
+          "legendFormat": "{{container}} {{pool}}",
           "refId": "A",
           "range": true
         }
@@ -1849,8 +1849,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (container) (rate(db_pool_empty_acquire_wait_seconds_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval])) / sum by (container) (rate(db_pool_empty_acquires_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval]))",
-          "legendFormat": "{{container}}",
+          "expr": "sum by (container, pool) (rate(db_pool_empty_acquire_wait_seconds_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval])) / sum by (container, pool) (rate(db_pool_empty_acquires_total{service=~\"$service\", container=~\"$container\"}[$__rate_interval]))",
+          "legendFormat": "{{container}} {{pool}}",
           "refId": "A",
           "range": true
         }

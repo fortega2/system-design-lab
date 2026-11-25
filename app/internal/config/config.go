@@ -33,8 +33,12 @@ type Config struct {
 	// DatabaseURL enables the Postgres store and the /items routes. Empty
 	// means the app runs without a database.
 	DatabaseURL string
-	// DBMaxConns is the size of the app's connection pool.
+	// DatabaseReadURL sends reads to their own pool. Empty means the primary.
+	DatabaseReadURL string
+	// DBMaxConns is the size of the primary pool.
 	DBMaxConns int32
+	// DBReadMaxConns is the size of the read pool; defaults to DBMaxConns.
+	DBReadMaxConns int32
 	// DBTimeout bounds every query. 0 means no timeout.
 	DBTimeout time.Duration
 	// ReadyCheckDB makes /readyz ping the database, so every replica leaves
@@ -57,6 +61,7 @@ func Load() (Config, error) {
 		ShutdownDelay:   durationEnv("SHUTDOWN_DELAY", 0, &errs),
 		ShutdownTimeout: durationEnv("SHUTDOWN_TIMEOUT", defaultShutdownTimeout, &errs),
 		DatabaseURL:     stringEnv("DATABASE_URL", ""),
+		DatabaseReadURL: stringEnv("DATABASE_READ_URL", ""),
 		DBTimeout:       durationEnv("DB_TIMEOUT", 0, &errs),
 		ReadyCheckDB:    boolEnv("READY_CHECK_DB", true, &errs),
 	}
@@ -65,12 +70,23 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("PORT out of range: %d", cfg.Port))
 	}
 
+	if cfg.DatabaseReadURL != "" && cfg.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_READ_URL needs DATABASE_URL: writes always go to the primary"))
+	}
+
 	maxConns := intEnv("DB_MAX_CONNS", defaultDBMaxConns, &errs)
 	if maxConns < 1 || maxConns > maxDBMaxConns {
 		errs = append(errs, fmt.Errorf("DB_MAX_CONNS out of range [1, %d]: %d", maxDBMaxConns, maxConns))
 		maxConns = defaultDBMaxConns
 	}
 	cfg.DBMaxConns = int32(maxConns) // bounded above, cannot overflow
+
+	readMaxConns := intEnv("DB_READ_MAX_CONNS", maxConns, &errs)
+	if readMaxConns < 1 || readMaxConns > maxDBMaxConns {
+		errs = append(errs, fmt.Errorf("DB_READ_MAX_CONNS out of range [1, %d]: %d", maxDBMaxConns, readMaxConns))
+		readMaxConns = maxConns
+	}
+	cfg.DBReadMaxConns = int32(readMaxConns) // bounded above, cannot overflow
 
 	return cfg, errors.Join(errs...)
 }

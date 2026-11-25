@@ -10,7 +10,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Empty means unset: keep the caller's environment out of the defaults.
 	for _, key := range []string{
 		"PORT", "LOG_LEVEL", "SHUTDOWN_DELAY", "SHUTDOWN_TIMEOUT",
-		"DATABASE_URL", "DB_TIMEOUT", "DB_MAX_CONNS", "READY_CHECK_DB",
+		"DATABASE_URL", "DATABASE_READ_URL", "DB_TIMEOUT", "DB_MAX_CONNS", "DB_READ_MAX_CONNS", "READY_CHECK_DB",
 	} {
 		t.Setenv(key, "")
 	}
@@ -39,6 +39,9 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.ReadyCheckDB {
 		t.Error("ReadyCheckDB = false, want true")
 	}
+	if cfg.DatabaseReadURL != "" || cfg.DBReadMaxConns != 10 {
+		t.Errorf("read config = (%q, %d), want (\"\", 10)", cfg.DatabaseReadURL, cfg.DBReadMaxConns)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -46,6 +49,8 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("SHUTDOWN_DELAY", "5s")
 	t.Setenv("READY_CHECK_DB", "false")
+	t.Setenv("DATABASE_URL", "postgres://primary/lab")
+	t.Setenv("DATABASE_READ_URL", "postgres://replica/lab")
 
 	cfg, err := Load()
 	if err != nil {
@@ -64,6 +69,9 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.ReadyCheckDB {
 		t.Error("ReadyCheckDB = true, want false")
 	}
+	if cfg.DatabaseReadURL != "postgres://replica/lab" {
+		t.Errorf("DatabaseReadURL = %q, want postgres://replica/lab", cfg.DatabaseReadURL)
+	}
 }
 
 func TestLoadInvalid(t *testing.T) {
@@ -76,6 +84,8 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "bad level", key: "LOG_LEVEL", value: "loud"},
 		{name: "zero db conns", key: "DB_MAX_CONNS", value: "0"},
 		{name: "too many db conns", key: "DB_MAX_CONNS", value: "5000"},
+		{name: "zero read conns", key: "DB_READ_MAX_CONNS", value: "0"},
+		{name: "too many read conns", key: "DB_READ_MAX_CONNS", value: "5000"},
 		{name: "bad db timeout", key: "DB_TIMEOUT", value: "fast"},
 		{name: "bad ready check db", key: "READY_CHECK_DB", value: "maybe"},
 	}
@@ -84,6 +94,39 @@ func TestLoadInvalid(t *testing.T) {
 			t.Setenv(tt.key, tt.value)
 			if _, err := Load(); err == nil {
 				t.Errorf("Load() with %s=%q: want error, got nil", tt.key, tt.value)
+			}
+		})
+	}
+}
+
+func TestLoadReadURLWithoutPrimary(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DATABASE_READ_URL", "postgres://replica/lab")
+
+	if _, err := Load(); err == nil {
+		t.Error("Load() with DATABASE_READ_URL but no DATABASE_URL: want error, got nil")
+	}
+}
+
+func TestLoadReadMaxConns(t *testing.T) {
+	tests := []struct {
+		name, readMax string
+		want          int32
+	}{
+		{name: "defaults to DB_MAX_CONNS", readMax: "", want: 20},
+		{name: "own size", readMax: "5", want: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DB_MAX_CONNS", "20")
+			t.Setenv("DB_READ_MAX_CONNS", tt.readMax)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.DBReadMaxConns != tt.want {
+				t.Errorf("DBReadMaxConns = %d, want %d", cfg.DBReadMaxConns, tt.want)
 			}
 		})
 	}
