@@ -22,11 +22,11 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
 
   haproxy: "HAProxy\n(de la fase 1)\nserver-template app1..N"
 
-  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario;\ncambio de app pendiente)\nDB_VIA: postgres | pgbouncer" {
+  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario)\nDB_VIA: postgres | pgbouncer\nDB_READ_VIA: replica1/lab | pgbouncer/lab_ro" {
     style.multiple: true
   }
 
-  pgbouncer: "PgBouncer\npool_mode transaction\nmax_prepared_statements 200\nlab → primario\nlab_ro → replica1,replica2\n(round-robin, no saltea\nun host caído)"
+  pgbouncer: "PgBouncer\npool_mode transaction\nmax_prepared_statements 200\nlab → primario\nlab_ro → replica1,replica2\n(round-robin por conexión,\nno saltea un host caído)"
 
   db: "Postgres 18 · 1 CPU · 512 MB · max_connections 50 c/u" {
     direction: right
@@ -52,7 +52,7 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
   haproxy -> app: "reparte requests"
   app -> pgbouncer: "DB_VIA=pgbouncer\npgx pools"
   app -> db.primary: "DB_VIA=postgres\nescrituras (y lecturas)"
-  app -> db.replica1: "DB_VIA=postgres\nlecturas (un solo host)" {style.stroke-dash: 2}
+  app -> db.replica1: "DB_READ_VIA=replica1/lab\nlecturas (un solo host)" {style.stroke-dash: 2}
   pgbouncer -> db.primary: "pocas conexiones\nreales"
   pgbouncer -> db.replica1: "lab_ro"
   pgbouncer -> db.replica2: "lab_ro"
