@@ -29,6 +29,17 @@ services:
     extends:
       file: ../00_base/compose.yaml
       service: postgres
+    # Replaces 00_base's command (repeats its flags). Empty PG_SYNC_STANDBYS = async.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=50
+      - -c
+      - synchronous_standby_names=${PG_SYNC_STANDBYS:-}
+      - -c
+      - synchronous_commit=${PG_SYNC_COMMIT:-on}
     volumes:
       - ./primary/replication.sh:/docker-entrypoint-initdb.d/010_replication.sh:ro
 
