@@ -11,6 +11,7 @@ func TestLoadDefaults(t *testing.T) {
 	for _, key := range []string{
 		"PORT", "LOG_LEVEL", "SHUTDOWN_DELAY", "SHUTDOWN_TIMEOUT",
 		"DATABASE_URL", "DATABASE_READ_URL", "DB_TIMEOUT", "DB_MAX_CONNS", "DB_READ_MAX_CONNS", "READY_CHECK_DB",
+		"READ_YOUR_WRITES",
 	} {
 		t.Setenv(key, "")
 	}
@@ -39,8 +40,8 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.ReadyCheckDB {
 		t.Error("ReadyCheckDB = false, want true")
 	}
-	if cfg.DatabaseReadURL != "" || cfg.DBReadMaxConns != 10 {
-		t.Errorf("read config = (%q, %d), want (\"\", 10)", cfg.DatabaseReadURL, cfg.DBReadMaxConns)
+	if cfg.DatabaseReadURL != "" || cfg.DBReadMaxConns != 10 || cfg.ReadYourWrites {
+		t.Errorf("read config = (%q, %d, %t), want (\"\", 10, false)", cfg.DatabaseReadURL, cfg.DBReadMaxConns, cfg.ReadYourWrites)
 	}
 }
 
@@ -51,6 +52,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("READY_CHECK_DB", "false")
 	t.Setenv("DATABASE_URL", "postgres://primary/lab")
 	t.Setenv("DATABASE_READ_URL", "postgres://replica/lab")
+	t.Setenv("READ_YOUR_WRITES", "lsn")
 
 	cfg, err := Load()
 	if err != nil {
@@ -72,6 +74,9 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.DatabaseReadURL != "postgres://replica/lab" {
 		t.Errorf("DatabaseReadURL = %q, want postgres://replica/lab", cfg.DatabaseReadURL)
 	}
+	if !cfg.ReadYourWrites {
+		t.Error("ReadYourWrites = false, want true for READ_YOUR_WRITES=lsn")
+	}
 }
 
 func TestLoadInvalid(t *testing.T) {
@@ -88,6 +93,7 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "too many read conns", key: "DB_READ_MAX_CONNS", value: "5000"},
 		{name: "bad db timeout", key: "DB_TIMEOUT", value: "fast"},
 		{name: "bad ready check db", key: "READY_CHECK_DB", value: "maybe"},
+		{name: "bad read your writes", key: "READ_YOUR_WRITES", value: "always"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

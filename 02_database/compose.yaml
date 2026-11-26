@@ -130,6 +130,7 @@ services:
       # host/db, e.g. replica1/lab or pgbouncer/lab_ro; unset = reads on the primary.
       DATABASE_READ_URL: ${DB_READ_VIA:+postgres://lab:lab@${DB_READ_VIA}}
       DB_READ_MAX_CONNS: ${DB_READ_MAX_CONNS:-}
+      READ_YOUR_WRITES: ${READ_YOUR_WRITES:-off}
     depends_on:
       pgbouncer:
         condition: service_healthy

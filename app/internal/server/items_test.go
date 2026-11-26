@@ -16,24 +16,26 @@ import (
 	"github.com/fortega2/system-design-lab/app/internal/store"
 )
 
-// fakeStore returns the configured item/error and records the last call.
+// fakeStore returns the configured item/lsn/error and records the last call.
 type fakeStore struct {
 	item store.Item
+	lsn  store.LSN
 	err  error
 
-	gotID    int64
-	gotName  string
-	gotValue string
+	gotID     int64
+	gotMinLSN store.LSN
+	gotName   string
+	gotValue  string
 }
 
-func (f *fakeStore) Get(_ context.Context, id int64) (store.Item, error) {
-	f.gotID = id
+func (f *fakeStore) Get(_ context.Context, id int64, minLSN store.LSN) (store.Item, error) {
+	f.gotID, f.gotMinLSN = id, minLSN
 	return f.item, f.err
 }
 
-func (f *fakeStore) Create(_ context.Context, name, value string) (store.Item, error) {
+func (f *fakeStore) Create(_ context.Context, name, value string) (store.Item, store.LSN, error) {
 	f.gotName, f.gotValue = name, value
-	return f.item, f.err
+	return f.item, f.lsn, f.err
 }
 
 func newItemsServer(items ItemStore) http.Handler {
@@ -118,6 +120,72 @@ func TestCreateItem(t *testing.T) {
 			}
 			if tt.want == http.StatusCreated && (fs.gotName != "widget" || fs.gotValue != "blue") {
 				t.Errorf("store got (%q, %q), want (widget, blue)", fs.gotName, fs.gotValue)
+			}
+		})
+	}
+}
+
+func TestCreateItem_LSNCookie(t *testing.T) {
+	tests := []struct {
+		name       string
+		lsn        store.LSN
+		err        error
+		wantCookie string
+	}{
+		{name: "token", lsn: "0/3000148", wantCookie: "0/3000148"},
+		{name: "read-your-writes off", wantCookie: ""},
+		{name: "lsn unavailable still creates", err: store.ErrNoLSN, wantCookie: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := &fakeStore{item: store.Item{ID: 1, Name: "widget"}, lsn: tt.lsn, err: tt.err}
+			rec := doBody(t, newItemsServer(fs), http.MethodPost, "/items", `{"name":"widget"}`)
+
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201 (body: %s)", rec.Code, rec.Body)
+			}
+			var got string
+			for _, c := range rec.Result().Cookies() {
+				if c.Name == minLSNCookie {
+					got = c.Value
+				}
+			}
+			if got != tt.wantCookie {
+				t.Errorf("min_lsn cookie = %q, want %q", got, tt.wantCookie)
+			}
+		})
+	}
+}
+
+func TestGetItem_PassesLSNCookie(t *testing.T) {
+	tests := []struct {
+		name   string
+		cookie string
+		want   store.LSN
+	}{
+		{name: "valid", cookie: "16/B374D848", want: "16/B374D848"},
+		{name: "malformed is ignored", cookie: "zz/top", want: ""},
+		{name: "no cookie", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := &fakeStore{item: store.Item{ID: 7}}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/7", nil)
+			if tt.cookie != "" {
+				req.Header.Set("Cookie", minLSNCookie+"="+tt.cookie)
+			}
+			rec := httptest.NewRecorder()
+			newItemsServer(fs).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if fs.gotMinLSN != tt.want {
+				t.Errorf("store got minLSN %q, want %q", fs.gotMinLSN, tt.want)
 			}
 		})
 	}

@@ -76,7 +76,7 @@ func applySchema(t *testing.T, url string) {
 func TestStore_CreateAndGet(t *testing.T) {
 	s := newTestStore(t, Config{})
 
-	created, err := s.Create(t.Context(), "widget", "blue")
+	created, _, err := s.Create(t.Context(), "widget", "blue")
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
@@ -84,7 +84,7 @@ func TestStore_CreateAndGet(t *testing.T) {
 		t.Fatalf("Create() = %+v, want generated id and created_at", created)
 	}
 
-	got, err := s.Get(t.Context(), created.ID)
+	got, err := s.Get(t.Context(), created.ID, "")
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
@@ -103,7 +103,7 @@ func TestStore_CreateAndGet(t *testing.T) {
 func TestStore_GetNotFound(t *testing.T) {
 	s := newTestStore(t, Config{})
 
-	if _, err := s.Get(t.Context(), 1<<62); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Get(t.Context(), 1<<62, ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get() error = %v, want ErrNotFound", err)
 	}
 }
@@ -111,7 +111,7 @@ func TestStore_GetNotFound(t *testing.T) {
 func TestStore_TimeoutIsDeadlineExceeded(t *testing.T) {
 	s := newTestStore(t, Config{Timeout: time.Nanosecond})
 
-	if _, err := s.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := s.Get(t.Context(), 1, ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Get() error = %v, want context.DeadlineExceeded", err)
 	}
 }
@@ -128,11 +128,11 @@ func TestStore_ReadPoolServesReads(t *testing.T) {
 	// Same Postgres behind both pools: the test checks which pool runs each query.
 	s := newTestStore(t, Config{ReadURL: testURL(t)})
 
-	created, err := s.Create(t.Context(), "widget", "green")
+	created, _, err := s.Create(t.Context(), "widget", "green")
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if _, err := s.Get(t.Context(), created.ID); err != nil {
+	if _, err := s.Get(t.Context(), created.ID, ""); err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
 
@@ -148,7 +148,7 @@ func TestStore_ReadPoolDownKeepsWritesAndReadiness(t *testing.T) {
 	// Nothing listens on port 1: the read pool cannot connect.
 	s := newTestStore(t, Config{ReadURL: "postgres://lab@127.0.0.1:1/lab?connect_timeout=1"})
 
-	created, err := s.Create(t.Context(), "widget", "red")
+	created, _, err := s.Create(t.Context(), "widget", "red")
 	if err != nil {
 		t.Fatalf("Create() error = %v, want writes unaffected by the read pool", err)
 	}
@@ -157,8 +157,60 @@ func TestStore_ReadPoolDownKeepsWritesAndReadiness(t *testing.T) {
 	}
 
 	// No fallback to the primary.
-	_, err = s.Get(t.Context(), created.ID)
+	_, err = s.Get(t.Context(), created.ID, "")
 	if err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("Get() error = %v, want a connection error from the read pool", err)
+	}
+}
+
+func TestStore_ReadYourWrites(t *testing.T) {
+	// Same Postgres behind both pools: on a primary the replay LSN is the current one.
+	s := newTestStore(t, Config{ReadURL: testURL(t), ReadYourWrites: true})
+
+	created, lsn, err := s.Create(t.Context(), "widget", "lsn")
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if _, ok := ParseLSN(string(lsn)); !ok {
+		t.Fatalf("Create() lsn = %q, want a valid LSN", lsn)
+	}
+
+	t.Run("caught up reads the read pool", func(t *testing.T) {
+		got, err := s.Get(t.Context(), created.ID, lsn)
+		if err != nil || got.Name != "widget" {
+			t.Fatalf("Get() = (%+v, %v), want the item", got, err)
+		}
+		if n := s.readFallbacks.Load(); n != 0 {
+			t.Errorf("readFallbacks = %d, want 0", n)
+		}
+	})
+
+	t.Run("caught up and missing is not found", func(t *testing.T) {
+		if _, err := s.Get(t.Context(), 1<<62, lsn); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Get() error = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("behind falls back to the primary", func(t *testing.T) {
+		before := s.write.Stat().AcquireCount()
+		got, err := s.Get(t.Context(), created.ID, "FFFFFFFF/0")
+		if err != nil || got.ID != created.ID {
+			t.Fatalf("Get() = (%+v, %v), want the item from the primary", got, err)
+		}
+		if n := s.readFallbacks.Load(); n != 1 {
+			t.Errorf("readFallbacks = %d, want 1", n)
+		}
+		if n := s.write.Stat().AcquireCount() - before; n != 1 {
+			t.Errorf("write pool acquires = %d, want 1 (the fallback)", n)
+		}
+	})
+}
+
+func TestStore_ReadYourWritesNeedsReadPool(t *testing.T) {
+	s := newTestStore(t, Config{ReadYourWrites: true})
+
+	_, lsn, err := s.Create(t.Context(), "widget", "no read pool")
+	if err != nil || lsn != "" {
+		t.Errorf("Create() = (%q, %v), want no LSN without a read pool", lsn, err)
 	}
 }

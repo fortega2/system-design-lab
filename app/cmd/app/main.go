@@ -64,11 +64,12 @@ func run(cfg config.Config) error {
 	deps := server.Deps{Instance: cfg.InstanceName, Logger: logger, Registry: reg}
 	if cfg.DatabaseURL != "" {
 		st, err := store.New(ctx, store.Config{
-			URL:          cfg.DatabaseURL,
-			ReadURL:      cfg.DatabaseReadURL,
-			MaxConns:     cfg.DBMaxConns,
-			ReadMaxConns: cfg.DBReadMaxConns,
-			Timeout:      cfg.DBTimeout,
+			URL:            cfg.DatabaseURL,
+			ReadURL:        cfg.DatabaseReadURL,
+			MaxConns:       cfg.DBMaxConns,
+			ReadMaxConns:   cfg.DBReadMaxConns,
+			Timeout:        cfg.DBTimeout,
+			ReadYourWrites: cfg.ReadYourWrites,
 		})
 		if err != nil {
 			return fmt.Errorf("creating store: %w", err)
@@ -81,7 +82,7 @@ func run(cfg config.Config) error {
 		}
 		logger.Info("postgres store enabled", "read_pool", cfg.DatabaseReadURL != "",
 			"max_conns", cfg.DBMaxConns, "read_max_conns", cfg.DBReadMaxConns, "timeout", cfg.DBTimeout,
-			"ready_check_db", cfg.ReadyCheckDB)
+			"ready_check_db", cfg.ReadyCheckDB, "read_your_writes", cfg.ReadYourWrites)
 	}
 
 	srv := server.New(deps)

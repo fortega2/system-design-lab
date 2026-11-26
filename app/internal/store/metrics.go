@@ -1,6 +1,8 @@
 package store
 
 import (
+	"sync/atomic"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -20,10 +22,12 @@ type namedPool struct {
 	pool *pgxpool.Pool
 }
 
-// PoolCollector exports each pool's Stat() on every scrape, labeled pool="write|read".
+// PoolCollector exports each pool's Stat() (pool="write|read") and the read fallbacks.
 type PoolCollector struct {
-	pools   []namedPool
-	metrics []poolMetric
+	pools         []namedPool
+	metrics       []poolMetric
+	fallbacks     *atomic.Uint64
+	fallbacksDesc *prometheus.Desc
 }
 
 // Collector returns a Prometheus collector for the store's connection pools.
@@ -50,7 +54,10 @@ func (s *Store) Collector() *PoolCollector {
 	}
 
 	return &PoolCollector{
-		pools: pools,
+		pools:     pools,
+		fallbacks: &s.readFallbacks,
+		fallbacksDesc: prometheus.NewDesc("db_read_fallbacks_total",
+			"Reads sent to the primary because the read pool had not replayed the client's last write.", nil, nil),
 		metrics: []poolMetric{
 			gauge("db_pool_max_conns", "Maximum size of the connection pool.",
 				func(st *pgxpool.Stat) float64 { return float64(st.MaxConns()) }),
@@ -79,6 +86,7 @@ func (c *PoolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, m := range c.metrics {
 		ch <- m.desc
 	}
+	ch <- c.fallbacksDesc
 }
 
 // Collect implements prometheus.Collector.
@@ -89,4 +97,5 @@ func (c *PoolCollector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(m.desc, m.valueType, m.value(st), p.name)
 		}
 	}
+	ch <- prometheus.MustNewConstMetric(c.fallbacksDesc, prometheus.CounterValue, float64(c.fallbacks.Load()))
 }

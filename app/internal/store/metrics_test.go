@@ -16,13 +16,13 @@ func TestCollector_ExportsPoolMetrics(t *testing.T) {
 	}{
 		{
 			name:      "write pool only",
-			wantCount: 9,
+			wantCount: 10,
 			wantMax:   `db_pool_max_conns{pool="write"} 7` + "\n",
 		},
 		{
 			name:      "write and read pools",
 			readURL:   "postgres://lab@127.0.0.1:2/lab",
-			wantCount: 18,
+			wantCount: 19,
 			wantMax:   `db_pool_max_conns{pool="read"} 3` + "\n" + `db_pool_max_conns{pool="write"} 7` + "\n",
 		},
 	}
@@ -52,6 +52,31 @@ func TestCollector_ExportsPoolMetrics(t *testing.T) {
 # TYPE db_pool_max_conns gauge
 `+tt.wantMax), "db_pool_max_conns"); err != nil {
 				t.Errorf("db_pool_max_conns: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseLSN(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"0/3000148", true},
+		{"16/B374D848", true},
+		{"", false},
+		{"0/", false},
+		{"0/3000148x", false},
+		{"123456789/0", false},
+		{"0/3'; DROP TABLE items", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+
+			lsn, ok := ParseLSN(tt.in)
+			if ok != tt.want || (ok && string(lsn) != tt.in) {
+				t.Errorf("ParseLSN(%q) = (%q, %t), want ok=%t", tt.in, lsn, ok, tt.want)
 			}
 		})
 	}

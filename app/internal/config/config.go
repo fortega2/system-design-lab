@@ -44,6 +44,8 @@ type Config struct {
 	// ReadyCheckDB makes /readyz ping the database, so every replica leaves
 	// the load balancer when the database is down.
 	ReadyCheckDB bool
+	// ReadYourWrites is READ_YOUR_WRITES=lsn (default off); see store.Config.
+	ReadYourWrites bool
 }
 
 // Load reads the configuration from the environment, applying defaults.
@@ -68,6 +70,14 @@ func Load() (Config, error) {
 
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		errs = append(errs, fmt.Errorf("PORT out of range: %d", cfg.Port))
+	}
+
+	switch v := stringEnv("READ_YOUR_WRITES", "off"); v {
+	case "off":
+	case "lsn":
+		cfg.ReadYourWrites = true
+	default:
+		errs = append(errs, fmt.Errorf("READ_YOUR_WRITES must be off or lsn: %q", v))
 	}
 
 	if cfg.DatabaseReadURL != "" && cfg.DatabaseURL == "" {

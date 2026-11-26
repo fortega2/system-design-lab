@@ -14,10 +14,13 @@ import (
 // maxItemBody caps the size of a POST /items body.
 const maxItemBody = 1 << 20
 
+// minLSNCookie carries the client's last commit LSN for read-your-writes.
+const minLSNCookie = "min_lsn"
+
 // ItemStore is what the items handlers need from the persistence layer.
 type ItemStore interface {
-	Get(ctx context.Context, id int64) (store.Item, error)
-	Create(ctx context.Context, name, value string) (store.Item, error)
+	Get(ctx context.Context, id int64, minLSN store.LSN) (store.Item, error)
+	Create(ctx context.Context, name, value string) (store.Item, store.LSN, error)
 }
 
 type createItemRequest struct {
@@ -33,7 +36,7 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item, err := s.items.Get(r.Context(), id)
+	item, err := s.items.Get(r.Context(), id, minLSN(r))
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
@@ -57,12 +60,31 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item, err := s.items.Create(r.Context(), req.Name, req.Value)
-	if err != nil {
+	item, lsn, err := s.items.Create(r.Context(), req.Name, req.Value)
+	switch {
+	case errors.Is(err, store.ErrNoLSN):
+		// Committed: a 500 would make the client retry and duplicate the item.
+		s.logger.WarnContext(r.Context(), "created item without read-your-writes token", "error", err)
+	case err != nil:
 		s.writeStoreError(w, r, err)
 		return
+	case lsn != "":
+		http.SetCookie(w, &http.Cookie{ //nolint:gosec // no Secure: the lab serves plain HTTP, like the session cookie
+			Name: minLSNCookie, Value: string(lsn), Path: "/items",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		})
 	}
 	writeJSON(w, http.StatusCreated, item)
+}
+
+// minLSN returns the request's LSN cookie; a missing or malformed one means none.
+func minLSN(r *http.Request) store.LSN {
+	c, err := r.Cookie(minLSNCookie)
+	if err != nil {
+		return ""
+	}
+	lsn, _ := store.ParseLSN(c.Value)
+	return lsn
 }
 
 // writeStoreError maps a store error to an HTTP response. Technical details
