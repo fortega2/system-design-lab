@@ -143,3 +143,8 @@ services:
     extends:
       file: ../01_load_balancing/compose.yaml
       service: k6
+    volumes: !override
+      - ./load:/scripts:ro
+      - ../00_base/load:/base:ro
+    environment:
+      READ_DELAY_MS: ${READ_DELAY_MS:-0}
