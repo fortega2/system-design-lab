@@ -1,4 +1,4 @@
-// Constant arrival rate against the phase 0 app: 90% reads, 10% writes.
+// Constant arrival rate against the phase 0 app: 90% reads, 10% writes by default.
 //
 // Open model on purpose: requests keep arriving at RATE per second no matter
 // how slow the app gets, so a slowdown piles up in-flight requests instead of
@@ -7,6 +7,7 @@
 //   make load                          # 200 req/s for 5m
 //   make load RATE=1000 DURATION=2m
 //   make load RATE=30000 MAX_VUS=2000  # past the ceiling without capping k6
+//   make load WRITE_RATIO=0.5          # write-heavy
 import http from 'k6/http';
 import { check } from 'k6';
 
@@ -15,7 +16,7 @@ const RATE = parseInt(__ENV.RATE || '200', 10);
 const DURATION = __ENV.DURATION || '5m';
 const MAX_VUS = parseInt(__ENV.MAX_VUS || '500', 10);
 const SEED_ITEMS = 100;
-const WRITE_RATIO = 0.1;
+const WRITE_RATIO = parseFloat(__ENV.WRITE_RATIO || '0.1');
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } };
 

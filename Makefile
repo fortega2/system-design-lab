@@ -67,7 +67,7 @@ logs: ## Follow the phase stack logs
 	$(PHASE_COMPOSE) logs -f
 
 .PHONY: load
-load: perms ## Run the phase k6 script against the running stack (RATE=200 DURATION=5m MAX_VUS=500)
+load: perms ## Run the phase k6 script against the running stack (RATE=200 DURATION=5m MAX_VUS=500 WRITE_RATIO=0.1)
 	$(PHASE_COMPOSE) run --rm --no-deps k6 run /scripts/$(LOAD_SCRIPT)
 
 .PHONY: rollout

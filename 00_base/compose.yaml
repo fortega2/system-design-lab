@@ -76,6 +76,7 @@ services:
       RATE: ${RATE:-200}
       DURATION: ${DURATION:-5m}
       MAX_VUS: ${MAX_VUS:-500}
+      WRITE_RATIO: ${WRITE_RATIO:-0.1}
     depends_on:
       app:
         condition: service_healthy
