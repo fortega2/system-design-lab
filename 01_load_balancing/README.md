@@ -666,9 +666,12 @@ contar conexiones cada 2 s.
    conexiones reservadas son para entrar a diagnosticar cuando todo está lleno,
    pero la app también es superusuario y se las come: el `psql` no pudo entrar
    en ningún momento con 5 o 6 réplicas, justo cuando hacía falta mirar.
-4. **El exporter no se apagó,** al contrario de lo que esperaba: ya tenía su
-   conexión abierta desde antes y la conservó (`pg_up` siempre en 1). Si se
-   reiniciara durante la saturación no podría volver a entrar (no lo probé).
+4. **El exporter no se apagó, pero eso no prueba que siguiera midiendo.**
+   `pg_up` estuvo siempre en 1, y lo leí como que conservaba su conexión. En la
+   fase 2 (E1, trampas de medición) la misma saturación mostró que `pg_up` y
+   `up` siguen en 1 mientras las métricas de conexiones dejan de tener muestras.
+   Acá no revisé esas series, así que no sé si el exporter midió durante la
+   saturación.
 
 **Conclusión.** La cuenta a respetar es `réplicas × pool + exporter + margen
 para administración < max_connections - reservadas`, y la app tiene que usar un
