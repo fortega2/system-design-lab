@@ -33,6 +33,10 @@ Perillas propias:
 - `PGB_ROUND_ROBIN` (0): `server_round_robin` de PgBouncer.
 - `REPLICA_CPUS` (1): CPU de cada réplica.
 - `WRITE_RATIO` (0.1, en `make load`): proporción de escrituras de k6.
+- `READ_YOUR_WRITES` (`off` | `lsn`): token LSN para leer lo propio (E3).
+- `PG_SYNC_STANDBYS` (vacío = asíncrono; p. ej. `ANY 1 (replica1, replica2)`) y
+  `PG_SYNC_COMMIT` (`on`): replicación sincrónica en el primario.
+- `LOAD_SCRIPT=ryw.js` con `READ_DELAY_MS` (0): escribir y leer lo escrito.
 
 Hereda todas las de la fase 1 (`APP_REPLICAS`, `LB_ALGO`,
 `DB_TIMEOUT`, `READY_CHECK_DB`, las de fallas de HAProxy...) y las de la fase 0
@@ -349,3 +353,150 @@ con carga normal están a milisegundos. El riesgo no es que se atrasen solas:
 el replay es barato. Es que una réplica débil arrastra la latencia de toda la
 app, que una caída retiene WAL en el primario sin tope, y que una réplica
 atrasada sirve datos viejos sin avisar.
+
+## E3 · Leer lo que uno acaba de escribir
+
+**Pregunta.** Con lecturas en réplicas asíncronas, un cliente que escribe y
+enseguida lee lo que escribió, ¿lo encuentra? Y si no, ¿cuánto cuesta
+garantizarlo?
+
+**Hipótesis.**
+
+1. Leyendo enseguida, entre el 5 y el 30 % de las lecturas no encuentra el
+   dato (el lag mediano de E2 es 1–3 ms y la vuelta HTTP ~0,5 ms). Con 50 ms
+   de espera, ~0 %.
+2. Con un token LSN (E3b), 0 fallas, a cambio de una query más por escritura
+   y de lecturas que van al primario.
+3. Con `remote_apply` y `ANY 1` siguen apareciendo fallas: el commit espera a
+   una réplica y la lectura puede caer en la otra. Con `ANY 2`, 0 fallas, pero
+   una réplica caída frena todas las escrituras.
+
+**Carga.** [`load/ryw.js`](load/ryw.js): cada iteración hace `POST /items` y,
+`READ_DELAY_MS` después, `GET /items/{id}` del ítem recién creado. Un 404 es
+una lectura que no vio su propia escritura. 1.000 pares/s durante 45 s,
+lecturas en `lab_ro`, `DB_VIA=pgbouncer`. Una corrida por caso.
+
+### Tres formas de garantizarlo
+
+| | Cómo | Quién paga |
+|---|---|---|
+| Esperar antes de leer | el cliente espera N ms | nadie, pero no garantiza nada: adivina el lag |
+| Token LSN (`READ_YOUR_WRITES=lsn`) | la app compara posiciones del WAL | algunas lecturas van al primario |
+| Replicación sincrónica (`remote_apply`) | el commit espera a que la réplica aplique | cada escritura, y la disponibilidad del primario |
+
+**El token LSN.** El LSN es una posición en el WAL, el registro de cambios
+que el primario manda a las réplicas. Después de cada INSERT la app pide
+`pg_current_wal_lsn()` al primario y se lo devuelve al cliente en una cookie
+`min_lsn`. Cuando el cliente lee con esa cookie, la app pregunta a la réplica
+si ya aplicó hasta ahí (`pg_last_wal_replay_lsn() >= min_lsn`); si no, lee del
+primario y suma 1 a `db_read_fallbacks_total`. El LSN se pide **después** del
+commit: uno tomado dentro del INSERT queda antes del registro de commit, y una
+réplica que llegó hasta ahí todavía no ve la fila.
+
+**`remote_apply`.** `synchronous_standby_names` dice a qué réplicas espera
+cada commit (`ANY 1 (...)`: a cualquiera; `ANY 2 (...)`: a las dos) y
+`synchronous_commit` hasta qué punto: `on` espera a que el WAL esté en el
+disco de la réplica, `remote_apply` a que esté **aplicado**, que es lo que hace
+falta para que una lectura lo vea.
+
+### E3a · Sin garantía
+
+| Espera antes de leer | Lee lo propio |
+|---|---|
+| 0 ms | **1,6 %** |
+| 1 ms | 22 % |
+| 5 ms | 99,2 % |
+| 50 ms | 99,98 % (7 fallas) |
+| 0 ms, replica2 cortada | 1,0 % |
+
+1. **La hipótesis 1 se quedó muy corta:** leyendo enseguida falla el 98 %, no
+   el 5–30 %. La lectura llega a la réplica ~0,5 ms después del commit, y la
+   réplica tarda más que eso en recibir y aplicar el WAL casi siempre. El lag
+   "de milisegundos" de E2 es enorme comparado con un cliente rápido.
+2. **Esperar funciona casi siempre, pero no siempre.** Con 50 ms todavía
+   fallaron 7 de 44.800: los picos de lag existen y una espera fija no los
+   cubre.
+
+### E3b · Token LSN
+
+| Espera antes de leer | Lee lo propio | Lecturas al primario |
+|---|---|---|
+| 0 ms | **100 %** | 95 % |
+| 1 ms | 100 % | 64 % |
+| 5 ms | 100 % | 0,5 % |
+| 50 ms | 100 % | 0 % |
+| 0 ms, replica2 cortada | 100 % | 94 % |
+
+Costo, contra E3a con espera 0: escritura mediana 3,0 → 3,3 ms (la query del
+LSN), lectura mediana 0,33 → 0,61 ms (la verificación y los fallbacks).
+
+1. **Siempre correcto, y el costo se ajusta solo al lag:** el cliente que lee
+   enseguida termina en el primario; el que lee 5 ms después, casi nunca. Con
+   una réplica cortada no hay lecturas viejas: sus lecturas van al primario.
+2. **La contracara:** si los clientes leen siempre enseguida, el 95 % de esas
+   lecturas vuelve al primario, que es justo lo que las réplicas venían a
+   evitar. El token sirve cuando la lectura de lo propio es una parte chica del
+   tráfico.
+3. **La primera versión tenía un bug que solo aparecía con réplicas reales.**
+   Verificaba y leía en una sola query
+   (`SELECT pg_last_wal_replay_lsn() >= $2, i.* FROM ...`) y fallaba el 1,4 %.
+   Postgres toma el snapshot (qué filas ve el statement) al **empezar**, y la
+   función se evalúa **después**: si la réplica aplicaba el commit entre esos
+   dos momentos, la función decía "al día" con una foto anterior al commit. La
+   versión final manda dos statements en un `pgx.Batch`: en READ COMMITTED cada
+   statement toma su propia foto, así que la lectura ve todo lo que la
+   verificación vio aplicado. El batch va en un solo viaje de red y en una sola
+   conexión, así que por `lab_ro` las dos queries caen en la misma réplica.
+
+### E3c · Replicación sincrónica
+
+La app sin garantía (`READ_YOUR_WRITES=off`), espera 0, `PG_SYNC_COMMIT=remote_apply`.
+"Corte" es replica2 desconectada 20 s en medio de la corrida.
+
+| `PG_SYNC_STANDBYS` | Lee lo propio | Escritura mediana / p95 | Fallas HTTP |
+|---|---|---|---|
+| (asíncrono, E3a) | 1,6 % | 3,0 / 6,1 ms | 0 |
+| `ANY 1 (replica1, replica2)` | **83 %** | 5,4 / 16 ms | 0 |
+| `ANY 1`, con corte | 76 % | 5,1 / 13 ms | 0 |
+| `ANY 2 (replica1, replica2)` | **100 %** | 5,8 / 20 ms | 0 |
+| `ANY 2`, con corte | — | 6,2 ms / **18,4 s** (máx. 20,3 s) | **6.913** |
+
+1. **Cada escritura tarda casi el doble** (3,0 → 5,8 ms): espera a que la
+   réplica reciba, aplique y avise.
+2. **`ANY 1` no alcanza** (hipótesis 3 confirmada, con más fallas de las que
+   esperaba: 17 %). Durante el corte empeora a 76 %, porque replica2 sigue
+   atendiendo lecturas con datos cada vez más viejos.
+3. **`ANY 2` garantiza la lectura y ata el primario a las dos réplicas.**
+   Durante el corte las escrituras quedaron colgadas los 20 s enteros y se
+   descartaron 17.000 iteraciones.
+4. **Y tiró también las lecturas.** Fallaron 3.913 POST y **3.000 GET**,
+   aunque las réplicas tenían los datos. `/readyz` hace ping al primario por el
+   camino de escritura, que estaba trabado detrás de los commits en espera: a
+   los 3 s del corte las tres apps empezaron a fallar su readiness (está en los
+   logs) y siguieron así hasta la reconexión. HAProxy las sacó de la rotación
+   (lo infiero: sus logs no llegan a Loki). Una réplica caída se volvió una
+   caída total.
+5. **Un error que no es un error.** Cuando un cliente cancela una escritura
+   colgada, Postgres registra *"canceling wait for synchronous replication due
+   to user request"*: el commit **ya está hecho** en el primario, solo se dejó
+   de esperar a la réplica. El cliente recibe un error por algo que se guardó, y
+   si reintenta, duplica el ítem.
+
+### Trampas de medición
+
+- **El orden snapshot/función** (E3b, punto 3): una sola query no puede
+  verificar el replay y leer con una foto posterior a esa verificación.
+- **`make obs-up` no ve los logs de la fase.** Es otro proyecto de Compose,
+  con sus propios volúmenes. Para revisar los logs de una corrida ya bajada hay
+  que levantar el Loki del proyecto de la fase
+  (`podman compose -f 02_database/compose.yaml up -d --no-deps loki`).
+- **Los logs de HAProxy no llegan a Loki**, así que los DOWN de los servidores
+  no quedan registrados; solo se ven los fallos de readiness de la app.
+
+**Conclusión.** Con réplicas asíncronas, leer lo propio falla casi siempre si
+se lee enseguida: no es un caso raro, es el caso normal. Garantizarlo se paga
+en algún lado: el token LSN lo cobra en lecturas que vuelven al primario, y
+solo cuando hace falta; `remote_apply` lo cobra en cada escritura y, peor, en
+disponibilidad: con `ANY 2` una réplica caída frenó las escrituras y, por el
+readiness check, también las lecturas. Por eso conviene garantizarlo solo
+donde importa (lo propio del usuario) y aceptar lecturas viejas en el resto.
