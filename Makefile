@@ -22,7 +22,7 @@ TEST_PG_PORT  := 55432
 # Directories with config files bind-mounted into containers. Containers run
 # as other (non-root) users, so these must be world-readable even when the
 # shell umask is restrictive (e.g. 077).
-CONFIG_DIRS := observability 00_base 01_load_balancing 02_database app/schema
+CONFIG_DIRS := observability 00_base 01_load_balancing 02_database 02_database/patroni app/schema
 
 .PHONY: help
 help: ## Show available targets

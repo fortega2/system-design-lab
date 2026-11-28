@@ -1,0 +1,212 @@
+# Phase 2 E4: the PgBouncer stack on a 3-node Patroni cluster with etcd.
+#   make up PHASE=02_database/patroni
+name: lab-02-patroni
+
+include:
+  - ../../observability/compose.yaml
+
+volumes:
+  etcd1-data:
+  etcd2-data:
+  etcd3-data:
+  pg1-data:
+  pg2-data:
+  pg3-data:
+
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.6.16
+  command:
+    - etcd
+    - --data-dir=/etcd-data
+    - --listen-client-urls=http://0.0.0.0:2379
+    - --listen-peer-urls=http://0.0.0.0:2380
+    - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+    - --initial-cluster-state=new
+    - --initial-cluster-token=lab
+  cpus: 0.25
+  mem_limit: 128m
+  labels:
+    lab.scrape: "true"
+    lab.metrics_port: "2379"
+  healthcheck:
+    test: [CMD, etcdctl, endpoint, health]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+  networks: [lab]
+
+x-pg: &pg
+  image: sdlab/patroni:dev
+  build: .
+  cpus: ${PG_CPUS:-1}
+  mem_limit: 512m
+  labels:
+    lab.scrape: "true"
+    lab.metrics_port: "8008"
+  # /health is 200 while Postgres runs, whatever the role.
+  healthcheck:
+    test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8008/health]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+  depends_on:
+    etcd1:
+      condition: service_healthy
+    etcd2:
+      condition: service_healthy
+    etcd3:
+      condition: service_healthy
+  networks: [lab]
+
+x-pg-exporter: &pg-exporter
+  extends:
+    file: ../../00_base/compose.yaml
+    service: postgres-exporter
+
+services:
+  etcd1:
+    <<: *etcd
+    environment:
+      ETCD_NAME: etcd1
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+    volumes: [etcd1-data:/etcd-data]
+
+  etcd2:
+    <<: *etcd
+    environment:
+      ETCD_NAME: etcd2
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+    volumes: [etcd2-data:/etcd-data]
+
+  etcd3:
+    <<: *etcd
+    environment:
+      ETCD_NAME: etcd3
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+    volumes: [etcd3-data:/etcd-data]
+
+  pg1:
+    <<: *pg
+    environment:
+      PATRONI_NAME: pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg1:5432
+    volumes:
+      - ./patroni.yml:/etc/patroni.yml:ro
+      - ./post_bootstrap.sh:/lab/post_bootstrap.sh:ro
+      - ../../app/schema:/lab/schema:ro
+      - ../../observability/postgres:/lab/monitoring:ro
+      - pg1-data:/var/lib/postgresql
+
+  pg2:
+    <<: *pg
+    environment:
+      PATRONI_NAME: pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg2:5432
+    volumes:
+      - ./patroni.yml:/etc/patroni.yml:ro
+      - ./post_bootstrap.sh:/lab/post_bootstrap.sh:ro
+      - ../../app/schema:/lab/schema:ro
+      - ../../observability/postgres:/lab/monitoring:ro
+      - pg2-data:/var/lib/postgresql
+
+  pg3:
+    <<: *pg
+    environment:
+      PATRONI_NAME: pg3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg3:5432
+    volumes:
+      - ./patroni.yml:/etc/patroni.yml:ro
+      - ./post_bootstrap.sh:/lab/post_bootstrap.sh:ro
+      - ../../app/schema:/lab/schema:ro
+      - ../../observability/postgres:/lab/monitoring:ro
+      - pg3-data:/var/lib/postgresql
+
+  postgres-exporter-pg1:
+    <<: *pg-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://exporter:exporter@pg1:5432/lab?sslmode=disable
+    depends_on: !override
+      pg1:
+        condition: service_healthy
+
+  postgres-exporter-pg2:
+    <<: *pg-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://exporter:exporter@pg2:5432/lab?sslmode=disable
+    depends_on: !override
+      pg2:
+        condition: service_healthy
+
+  postgres-exporter-pg3:
+    <<: *pg-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://exporter:exporter@pg3:5432/lab?sslmode=disable
+    depends_on: !override
+      pg3:
+        condition: service_healthy
+
+  pg-haproxy:
+    image: haproxy:3.4.7-alpine
+    cpus: 0.5
+    mem_limit: 64m
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    labels:
+      lab.scrape: "true"
+      lab.metrics_port: "8405"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8405/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      pg1:
+        condition: service_healthy
+      pg2:
+        condition: service_healthy
+      pg3:
+        condition: service_healthy
+    networks: [lab]
+
+  pgbouncer:
+    extends:
+      file: ../compose.yaml
+      service: pgbouncer
+    volumes: !override
+      - ./pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ../pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on: !override
+      pg-haproxy:
+        condition: service_healthy
+
+  pgbouncer-exporter:
+    extends:
+      file: ../compose.yaml
+      service: pgbouncer-exporter
+
+  app:
+    extends:
+      file: ../compose.yaml
+      service: app
+    environment:
+      # pgbouncer, or pg-haproxy to skip the pooler.
+      DATABASE_URL: postgres://lab:lab@${DB_VIA:-pgbouncer}:5432/lab
+    depends_on: !override
+      pgbouncer:
+        condition: service_healthy
+
+  haproxy:
+    extends:
+      file: ../compose.yaml
+      service: haproxy
+
+  k6:
+    extends:
+      file: ../compose.yaml
+      service: k6
