@@ -31,6 +31,7 @@ Perillas propias:
 - `PGB_POOL_SIZE` (10): conexiones reales de PgBouncer **por base** (`lab` y
   `lab_ro` tienen una cada una).
 - `PGB_ROUND_ROBIN` (0): `server_round_robin` de PgBouncer.
+- `PGB_LOGIN_RETRY` (15): `server_login_retry` de PgBouncer, en segundos (E4d).
 - `REPLICA_CPUS` (1): CPU de cada réplica.
 - `WRITE_RATIO` (0.1, en `make load`): proporción de escrituras de k6.
 - `READ_YOUR_WRITES` (`off` | `lsn`): token LSN para leer lo propio (E3).
@@ -646,6 +647,95 @@ escribe su propio checkpoint. Ese registro no existe en el primario nuevo, así
 que los historiales divergen y hay que rebobinar. Sin `use_pg_rewind` (que
 además necesita `wal_log_hints`), el nodo tendría que clonarse entero.
 
+### E4d–f · Variantes
+
+Mismo script y carga, `READY_CHECK_DB=false` para medir solo el camino de
+escritura. TTL y `synchronous_mode` son configuración dinámica de Patroni (en
+etcd) y se cambian en caliente:
+
+```bash
+podman exec lab-02-patroni-pg1-1 patronictl -c /etc/patroni.yml edit-config --force -s ttl=20 -s loop_wait=2 -s retry_timeout=4
+podman exec lab-02-patroni-pg1-1 patronictl -c /etc/patroni.yml edit-config --force -s synchronous_mode=true
+```
+
+**Kill del líder**, tiempos desde el kill:
+
+| | E4a (base) | E4d `PGB_LOGIN_RETRY=1` | E4e + `ttl=20 loop_wait=2` | E4f + `synchronous_mode` |
+|---|---|---|---|---|
+| la clave vence | +28,2 s | +22,7 s | +18,9 s | +21,2 s |
+| réplica promovida | +30,7 s | +24,0 s | +21,5 s | +27,8 s |
+| en `pg-haproxy` | +32,0 s | +26,6 s | +22,8 s | +29,3 s |
+| **vuelven las escrituras** | **+45 s** | **~+26 s** | **~+25 s** | **~+30 s** |
+| escrituras fallidas | 4.566 | 1.711 | 1.627 | 2.260 |
+| perdidas / fantasmas | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+E4e y E4f mantienen `PGB_LOGIN_RETRY=1`.
+
+**E4d · `server_login_retry` en 1 s.** Las escrituras volvieron apenas
+`pg-haproxy` puso al primario nuevo en rotación: desaparecieron los 13 s de
+E4a. La contracara: durante la caída PgBouncer reintenta y los clientes
+esperan en su cola en vez de recibir un error rápido. Fallaron menos
+escrituras (1.711 contra 4.566) pero 1.000 fueron timeouts de 10 s, y k6
+descartó las mismas ~4.500 iteraciones por VUs ocupados.
+
+**E4e · TTL corto.** Pedí `ttl=10` y **Patroni lo subió a 20 sin decirlo**:
+el mínimo es 20 s, `show-config` siguió mostrando 10 y el único rastro es un
+*"ttl=10 can't be smaller than 20, adjusting..."* en el log de cada nodo. Lo
+que corrió fue `ttl=20 loop_wait=2`. La promoción llegó ~3 s antes que en
+E4d. La ganancia real es la previsibilidad: la clave vence entre
+`ttl − loop_wait` y `ttl` después de la última renovación, es decir entre 20 y
+30 s con la base y entre 18 y 20 s con esta variante.
+
+El costo de un TTL corto son los failovers por congelamientos breves (una
+pausa larga de GC, una VM migrando). Congelé al líder con carga:
+
+| | `ttl=20 loop_wait=2` | `ttl=30 loop_wait=10` |
+|---|---|---|
+| pausa de 19 s | sin failover, escrituras de vuelta a +21 s, **2 fantasmas** | — |
+| pausa de 22 s | **failover** a +21,7 s, el viejo vuelve con rewind; escrituras a +24 s | sin failover; escrituras a +25 s, **3 fantasmas** |
+
+1. **Con el mínimo de 20 s, el margen es chico:** el TTL corto tolera
+   congelamientos de hasta ~18 s, la base de hasta ~20. Ante un congelamiento
+   de 22 s la caída fue casi la misma con failover y sin él. El failover solo
+   sumó un rewind.
+2. **Los fantasmas son INSERTs que esperaban en el nodo congelado.** El
+   cliente cortó a los 10 s y recibió un error, pero las filas se crearon 30 ms
+   después del `unpause`: Postgres hizo commit igual. Cuando hubo failover no
+   aparecieron, porque esos commits del nodo viejo se fueron con el rewind. Es
+   el mismo *error que no es un error* de E3c: si el cliente reintenta, duplica.
+
+**E4f · `synchronous_mode`.** Patroni elige una réplica sincrónica
+(`synchronous_standby_names = pg1`, `synchronous_commit = on`) y solo deja
+promover a esa réplica. Repetí E4b-direct, el `psql` directo al líder
+congelado 40 s:
+
+| Momento | Qué devolvió |
+|---|---|
+| antes de la pausa | `INSERT`, `pg_is_in_recovery = false` |
+| durante la pausa | timeout de conexión |
+| 0,2 s antes del `unpause` | *"terminating connection due to immediate shutdown command"* |
+| +2,1 s | *"cannot execute INSERT in a read-only transaction"* |
+
+**El split brain de E4b desaparece.** Al despertar, el INSERT en espera hizo
+commit local, pero ya no tenía réplica sincrónica que lo confirmara. Quedó
+trabado en esa espera, Patroni se degradó con `immediate shutdown` y el
+cliente recibió un error en lugar del id. 0 perdidas, 0 fantasmas.
+
+El costo, en el kill con carga:
+
+1. **Más latencia:** la mediana de todos los requests (lecturas y escrituras)
+   pasó de 0,99 a 1,65 ms. Cada commit espera a que la réplica lo tenga en
+   disco.
+2. **La promoción llegó 6,6 s después de que venció la clave**, contra
+   1,3–2,6 s en las asíncronas. En el log de pg2 se ve que notó el vencimiento
+   en su ciclo siguiente (~5 s después) y que gastó 2 s intentando consultar
+   al líder muerto antes de promoverse. Con una sola corrida no puedo separar
+   si es `synchronous_mode` o la fase del ciclo en que cayó el kill.
+3. **El riesgo de E3c sigue ahí:** si la réplica sincrónica también cae, las
+   escrituras esperan (`synchronous_mode_strict`) o Patroni sigue sin
+   sincronía (el default, `strict` apagado) y la garantía se pierde justo en
+   ese momento.
+
 ### Trampas de medición
 
 - **Comparar solo cantidades esconde pérdidas.** Si se pierde una escritura
@@ -659,6 +749,11 @@ además necesita `wal_log_hints`), el nodo tendría que clonarse entero.
   la clave**, no solo del `ttl`: entre E4a y E4b la promoción varió 8 s con la
   misma configuración.
 - **Una corrida por caso**, con resolución de ~1,3 s en la línea de tiempo.
+- **`patronictl show-config` muestra lo que se pidió, no lo que corre.**
+  Patroni ajusta en silencio los valores fuera de rango (E4e); hay que mirar
+  el log o el TTL del lease en etcd (`etcdctl lease timetolive`).
+- **La configuración dinámica vive en etcd**, en sus volúmenes: un
+  `make down` no la resetea. Hay que volverla atrás con `edit-config`.
 
 **Conclusión.** Patroni promovió en 23–31 s sin perder ninguna escritura por
 el camino normal, pero la caída que ve el cliente fue más larga que la
@@ -668,3 +763,8 @@ en una caída total, igual que en E3c. Lo más importante: sin watchdog ni
 fencing, la única protección contra dos primarios es que todo el tráfico pase
 por `pg-haproxy`. Un cliente que llegó directo al nodo congelado logró hacer
 commit como primario y perdió esa escritura en el rewind.
+
+Las variantes dicen qué perilla mueve qué. `server_login_retry` en 1 s
+recupera los 13 s que agregaba PgBouncer. Bajar el TTL rinde poco, porque
+Patroni no acepta menos de 20 s. `synchronous_mode` cierra el split brain del
+nodo congelado, a cambio de latencia en cada escritura.
