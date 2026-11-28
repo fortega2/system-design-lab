@@ -91,6 +91,7 @@ services:
     environment:
       PGB_POOL_SIZE: ${PGB_POOL_SIZE:-10}
       PGB_ROUND_ROBIN: ${PGB_ROUND_ROBIN:-0}
+      PGB_LOGIN_RETRY: ${PGB_LOGIN_RETRY:-15}
     # PgBouncer reads no env vars: patch a copy of the mounted ini.
     command:
       - sh
@@ -98,6 +99,7 @@ services:
       - >-
         sed -e "s/^default_pool_size = .*/default_pool_size = $$PGB_POOL_SIZE/"
         -e "s/^server_round_robin = .*/server_round_robin = $$PGB_ROUND_ROBIN/"
+        -e "s/^server_login_retry = .*/server_login_retry = $$PGB_LOGIN_RETRY/"
         /etc/pgbouncer/pgbouncer.ini > /tmp/pgbouncer.ini
         && exec /usr/bin/pgbouncer /tmp/pgbouncer.ini
     volumes:
