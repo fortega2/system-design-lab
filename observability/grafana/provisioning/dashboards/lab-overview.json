@@ -2054,7 +2054,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(pg_stat_database_xact_commit{service=\"postgres-exporter\", datname=\"lab\"}[$__rate_interval]))",
+          "expr": "sum(rate(pg_stat_database_xact_commit{service=~\"postgres-exporter.*\", datname=\"lab\"}[$__rate_interval]) and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "commits",
           "refId": "A",
           "range": true
@@ -2064,7 +2064,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(pg_stat_database_xact_rollback{service=\"postgres-exporter\", datname=\"lab\"}[$__rate_interval]))",
+          "expr": "sum(rate(pg_stat_database_xact_rollback{service=~\"postgres-exporter.*\", datname=\"lab\"}[$__rate_interval]) and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "rollbacks",
           "refId": "B",
           "range": true
@@ -2168,7 +2168,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (usename, state) (pg_stat_activity_count{service=\"postgres-exporter\", datname=\"lab\", backend_type=\"client backend\"})",
+          "expr": "sum by (usename, state) (pg_stat_activity_count{service=~\"postgres-exporter.*\", datname=\"lab\", backend_type=\"client backend\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "{{usename}} {{state}}",
           "refId": "A",
           "range": true
@@ -2178,7 +2178,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pg_settings_max_connections{service=\"postgres-exporter\"})",
+          "expr": "max(pg_settings_max_connections{service=~\"postgres-exporter.*\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "max_connections",
           "refId": "B",
           "range": true
@@ -2272,7 +2272,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (wait_event_type, wait_event) (label_replace(label_replace(pg_stat_activity_count{service=\"postgres-exporter\", datname=\"lab\", usename=\"lab\", state=\"active\"}, \"wait_event\", \"CPU\", \"wait_event\", \"\"), \"wait_event_type\", \"-\", \"wait_event_type\", \"\"))",
+          "expr": "sum by (wait_event_type, wait_event) (label_replace(label_replace(pg_stat_activity_count{service=~\"postgres-exporter.*\", datname=\"lab\", usename=\"lab\", state=\"active\"} and on (service) (pg_replication_is_replica == 0), \"wait_event\", \"CPU\", \"wait_event\", \"\"), \"wait_event_type\", \"-\", \"wait_event_type\", \"\"))",
           "legendFormat": "{{wait_event_type}} {{wait_event}}",
           "refId": "A",
           "range": true
@@ -2336,7 +2336,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(pg_stat_database_blks_hit{service=\"postgres-exporter\", datname=\"lab\"}[$__rate_interval])) / (sum(rate(pg_stat_database_blks_hit{service=\"postgres-exporter\", datname=\"lab\"}[$__rate_interval])) + sum(rate(pg_stat_database_blks_read{service=\"postgres-exporter\", datname=\"lab\"}[$__rate_interval])))",
+          "expr": "sum(rate(pg_stat_database_blks_hit{service=~\"postgres-exporter.*\", datname=\"lab\"}[$__rate_interval]) and on (service) (pg_replication_is_replica == 0)) / (sum(rate(pg_stat_database_blks_hit{service=~\"postgres-exporter.*\", datname=\"lab\"}[$__rate_interval]) and on (service) (pg_replication_is_replica == 0)) + sum(rate(pg_stat_database_blks_read{service=~\"postgres-exporter.*\", datname=\"lab\"}[$__rate_interval]) and on (service) (pg_replication_is_replica == 0)))",
           "legendFormat": "hit ratio",
           "refId": "A",
           "range": true
@@ -2402,7 +2402,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (mode) (pg_locks_count{service=\"postgres-exporter\", datname=\"lab\"}) > 0",
+          "expr": "sum by (mode) (pg_locks_count{service=~\"postgres-exporter.*\", datname=\"lab\"} and on (service) (pg_replication_is_replica == 0)) > 0",
           "legendFormat": "{{mode}}",
           "refId": "A",
           "range": true
@@ -2466,7 +2466,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (relname) (pg_stat_user_tables_n_dead_tup{service=\"postgres-exporter\", datname=\"lab\", relname=\"items\"})",
+          "expr": "sum by (relname) (pg_stat_user_tables_n_dead_tup{service=~\"postgres-exporter.*\", datname=\"lab\", relname=\"items\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "{{relname}}",
           "refId": "A",
           "range": true
@@ -2983,7 +2983,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_min(sum(pg_stat_activity_count{service=\"postgres-exporter\", datname=\"lab\", usename=\"lab\", backend_type=\"client backend\"}) - (sum(pgbouncer_pools_server_active_connections{database=\"lab\"} + pgbouncer_pools_server_idle_connections{database=\"lab\"} + pgbouncer_pools_server_used_connections{database=\"lab\"} + pgbouncer_pools_server_testing_connections{database=\"lab\"} + pgbouncer_pools_server_login_connections{database=\"lab\"}) or vector(0)), 0)",
+          "expr": "clamp_min(sum(pg_stat_activity_count{service=~\"postgres-exporter.*\", datname=\"lab\", usename=\"lab\", backend_type=\"client backend\"} and on (service) (pg_replication_is_replica == 0)) - (sum(pgbouncer_pools_server_active_connections{database=\"lab\"} + pgbouncer_pools_server_idle_connections{database=\"lab\"} + pgbouncer_pools_server_used_connections{database=\"lab\"} + pgbouncer_pools_server_testing_connections{database=\"lab\"} + pgbouncer_pools_server_login_connections{database=\"lab\"}) or vector(0)), 0)",
           "legendFormat": "direct",
           "refId": "B",
           "range": true
@@ -2993,7 +2993,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pg_settings_max_connections{service=\"postgres-exporter\"})",
+          "expr": "max(pg_settings_max_connections{service=~\"postgres-exporter.*\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "max_connections",
           "refId": "C",
           "range": true
@@ -3100,7 +3100,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (slot_name) (pg_stat_replication_pg_wal_lsn_diff{service=\"postgres-exporter\"})",
+          "expr": "max by (slot_name) (pg_stat_replication_pg_wal_lsn_diff{service=~\"postgres-exporter.*\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "{{slot_name}}",
           "refId": "A",
           "range": true
@@ -3210,7 +3210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (node) (label_replace(label_replace(pg_replication_last_replay_seconds{service=~\"postgres-exporter-replica.+\"}, \"node\", \"primary\", \"service\", \"postgres-exporter\"), \"node\", \"$1\", \"service\", \"postgres-exporter-(replica.+)\"))",
+          "expr": "max by (node) (label_replace(pg_replication_last_replay_seconds{service=~\"postgres-exporter-.+\"} and on (service) (pg_replication_is_replica == 1), \"node\", \"$1\", \"service\", \"postgres-exporter-(.+)\"))",
           "legendFormat": "{{node}}",
           "refId": "A",
           "range": true
@@ -3280,6 +3280,51 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg1"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg2"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
           }
         ]
       },
@@ -3320,7 +3365,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff{service=\"postgres-exporter\"})",
+          "expr": "max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff{service=~\"postgres-exporter.*\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "{{slot_name}}",
           "refId": "A",
           "range": true
@@ -3430,7 +3475,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (slot_name) (pg_replication_slots_slot_is_active{service=\"postgres-exporter\"})",
+          "expr": "max by (slot_name) (pg_replication_slots_slot_is_active{service=~\"postgres-exporter.*\"} and on (service) (pg_replication_is_replica == 0))",
           "legendFormat": "{{slot_name}}",
           "refId": "A",
           "range": true
@@ -3483,7 +3528,7 @@
     {
       "id": 57,
       "type": "timeseries",
-      "title": "CPU: primary vs replicas",
+      "title": "CPU by Postgres node",
       "description": "Replay and reads compete for each replica's CPU (cAdvisor).",
       "datasource": {
         "type": "prometheus",
@@ -3501,7 +3546,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_replace(label_replace(sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_project=\"lab-02-database\", container_label_com_docker_compose_service=~\"postgres|replica.+\"}[$__rate_interval])), \"node\", \"$1\", \"container_label_com_docker_compose_service\", \"(.+)\"), \"node\", \"primary\", \"container_label_com_docker_compose_service\", \"postgres\")",
+          "expr": "label_replace(label_replace(sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_project=~\"lab-02-.+\", container_label_com_docker_compose_service=~\"postgres|replica.+|pg[0-9]+\"}[$__rate_interval])), \"node\", \"$1\", \"container_label_com_docker_compose_service\", \"(.+)\"), \"node\", \"primary\", \"container_label_com_docker_compose_service\", \"postgres\")",
           "legendFormat": "{{node}}",
           "refId": "A",
           "range": true
@@ -3511,7 +3556,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pg_up{service=\"postgres-exporter\"}) * 0 + 1",
+          "expr": "max(pg_up) * 0 + 1",
           "legendFormat": "1 core",
           "refId": "B",
           "range": true
@@ -3610,6 +3655,51 @@
                 "value": 1
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg1"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg2"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
           }
         ]
       },
@@ -3650,7 +3740,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_replace(label_replace(sum by (service) (pg_stat_activity_count{service=~\"postgres-exporter.*\", datname=\"lab\", backend_type=\"client backend\"}), \"node\", \"primary\", \"service\", \"postgres-exporter\"), \"node\", \"$1\", \"service\", \"postgres-exporter-(replica.+)\")",
+          "expr": "label_replace(label_replace(sum by (service) (pg_stat_activity_count{service=~\"postgres-exporter.*\", datname=\"lab\", backend_type=\"client backend\"}), \"node\", \"primary\", \"service\", \"postgres-exporter\"), \"node\", \"$1\", \"service\", \"postgres-exporter-(.+)\")",
           "legendFormat": "{{node}}",
           "refId": "A",
           "range": true
@@ -3660,7 +3750,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pg_settings_max_connections{service=\"postgres-exporter\"})",
+          "expr": "max(pg_settings_max_connections)",
           "legendFormat": "max_connections",
           "refId": "B",
           "range": true
@@ -3759,6 +3849,584 @@
                 "value": 1
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg1"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg2"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 60,
+      "type": "row",
+      "title": "Failover (Patroni)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 174
+      },
+      "panels": []
+    },
+    {
+      "id": 61,
+      "type": "state-timeline",
+      "title": "Patroni: role by node",
+      "description": "Role each Patroni agent reports. DOWN: its /metrics is unreachable; a gap: the container is gone.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 175,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(2 * max by (service) (patroni_primary) + max by (service) (patroni_replica)) or max by (service) (up{service=~\"pg[0-9]+\"}) * 0",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "replica",
+                  "color": "#8e8e8e",
+                  "index": 1
+                },
+                "2": {
+                  "text": "primary",
+                  "color": "blue",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "alignValue": "left",
+        "rowHeight": 0.85,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 62,
+      "type": "timeseries",
+      "title": "Postgres timeline by node",
+      "description": "Each promotion starts a new timeline: a step up is a failover or switchover.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 182,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (service) (patroni_postgres_timeline)",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg1"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg2"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 63,
+      "type": "state-timeline",
+      "title": "pg-haproxy: servers in rotation",
+      "description": "primary (:5432) routes to the node whose GET /primary returns 200; replicas (:5433) to those whose /replica does.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 182,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (proxy, server) (haproxy_server_status{service=\"pg-haproxy\", proxy=~\"primary|replicas\", state=\"UP\"})",
+          "legendFormat": "{{proxy}} {{server}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "out",
+                  "color": "#8e8e8e",
+                  "index": 0
+                },
+                "1": {
+                  "text": "in",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "alignValue": "left",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 64,
+      "type": "state-timeline",
+      "title": "etcd: Raft leader",
+      "description": "Which etcd member leads the Raft group (unrelated to which Postgres is primary).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 182,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (service) (etcd_server_is_leader) or max by (service) (up{service=~\"etcd[0-9]+\"}) * 0 - 1",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "0": {
+                  "text": "follower",
+                  "color": "#8e8e8e",
+                  "index": 1
+                },
+                "1": {
+                  "text": "leader",
+                  "color": "blue",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "alignValue": "left",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 65,
+      "type": "timeseries",
+      "title": "Errors/s: clients (HAProxy) vs app",
+      "description": "What users got (HAProxy front end) next to what the app answered: when HAProxy has no app in rotation, errors never reach the app.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 192,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(haproxy_frontend_http_responses_total{service=\"haproxy\", proxy=\"web\", code=\"5xx\"}[$__rate_interval]))",
+          "legendFormat": "clients 5xx (HAProxy)",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(http_requests_total{code=~\"5..\"}[$__rate_interval]))",
+          "legendFormat": "app 5xx {{route}}",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 66,
+      "type": "timeseries",
+      "title": "Rows inserted/s by node",
+      "description": "Only the primary counts inserts (replay does not), so writes moving to a new node show the promotion.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 192,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(sum by (service) (rate(pg_stat_database_tup_inserted{service=~\"postgres-exporter-pg[0-9]+\", datname=\"lab\"}[$__rate_interval])), \"node\", \"$1\", \"service\", \"postgres-exporter-(.+)\")",
+          "legendFormat": "{{node}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg1"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg2"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pg3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
           }
         ]
       },
@@ -3787,7 +4455,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 174
+        "y": 200
       },
       "panels": []
     },
@@ -3802,7 +4470,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 175,
+        "y": 201,
         "w": 24,
         "h": 10
       },
@@ -3835,7 +4503,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 185
+        "y": 211
       },
       "panels": [
         {
