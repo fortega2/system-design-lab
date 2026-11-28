@@ -100,6 +100,41 @@ func TestStore_CreateAndGet(t *testing.T) {
 	}
 }
 
+func TestStore_ListByName(t *testing.T) {
+	s := newTestStore(t, Config{})
+	name := "list-" + time.Now().Format(time.RFC3339Nano)
+
+	ids := make([]int64, 0, 3)
+	for _, v := range []string{"a", "b", "c"} {
+		it, _, err := s.Create(t.Context(), name, v)
+		if err != nil {
+			t.Fatalf("Create() error = %v", err)
+		}
+		ids = append(ids, it.ID)
+	}
+
+	got, err := s.ListByName(t.Context(), name, 2)
+	if err != nil {
+		t.Fatalf("ListByName() error = %v", err)
+	}
+	if len(got) != 2 || got[0].ID != ids[2] || got[1].ID != ids[1] {
+		t.Errorf("ListByName() ids = %v, want newest two %v", itemIDs(got), []int64{ids[2], ids[1]})
+	}
+
+	empty, err := s.ListByName(t.Context(), name+"-missing", 20)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("ListByName(missing) = %v, %v; want empty non-nil slice", empty, err)
+	}
+}
+
+func itemIDs(items []Item) []int64 {
+	ids := make([]int64, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	return ids
+}
+
 func TestStore_GetNotFound(t *testing.T) {
 	s := newTestStore(t, Config{})
 

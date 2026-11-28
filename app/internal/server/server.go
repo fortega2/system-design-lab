@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	if s.items != nil {
 		mux.HandleFunc("GET /items/{id}", s.handleGetItem)
 		mux.HandleFunc("POST /items", s.handleCreateItem)
+		mux.HandleFunc("GET /items", s.handleListItems)
 	}
 	return s.withInstanceHeader(s.metrics.middleware(mux))
 }

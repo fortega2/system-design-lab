@@ -26,6 +26,7 @@ type fakeStore struct {
 	gotMinLSN store.LSN
 	gotName   string
 	gotValue  string
+	gotLimit  int
 }
 
 func (f *fakeStore) Get(_ context.Context, id int64, minLSN store.LSN) (store.Item, error) {
@@ -36,6 +37,14 @@ func (f *fakeStore) Get(_ context.Context, id int64, minLSN store.LSN) (store.It
 func (f *fakeStore) Create(_ context.Context, name, value string) (store.Item, store.LSN, error) {
 	f.gotName, f.gotValue = name, value
 	return f.item, f.lsn, f.err
+}
+
+func (f *fakeStore) ListByName(_ context.Context, name string, limit int) ([]store.Item, error) {
+	f.gotName, f.gotLimit = name, limit
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []store.Item{f.item}, nil
 }
 
 func newItemsServer(items ItemStore) http.Handler {
@@ -196,5 +205,48 @@ func TestItems_NotRegisteredWithoutStore(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 when no store is configured", rec.Code)
+	}
+}
+
+func TestListItems(t *testing.T) {
+	tests := []struct {
+		name      string
+		path      string
+		err       error
+		want      int
+		wantName  string
+		wantLimit int
+	}{
+		{name: "default limit", path: "/items?name=user-1", want: http.StatusOK, wantName: "user-1", wantLimit: 20},
+		{name: "explicit limit", path: "/items?name=user-1&limit=100", want: http.StatusOK, wantName: "user-1", wantLimit: 100},
+		{name: "missing name", path: "/items", want: http.StatusBadRequest},
+		{name: "blank name", path: "/items?name=%20", want: http.StatusBadRequest},
+		{name: "zero limit", path: "/items?name=a&limit=0", want: http.StatusBadRequest},
+		{name: "limit too big", path: "/items?name=a&limit=101", want: http.StatusBadRequest},
+		{name: "non numeric limit", path: "/items?name=a&limit=x", want: http.StatusBadRequest},
+		{name: "database timeout", path: "/items?name=a", err: context.DeadlineExceeded, want: http.StatusGatewayTimeout},
+		{name: "database error", path: "/items?name=a", err: errors.New("boom"), want: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := &fakeStore{item: store.Item{ID: 7, Name: tt.wantName}, err: tt.err}
+			rec := do(t, newItemsServer(fs), http.MethodGet, tt.path)
+
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.want, rec.Body.String())
+			}
+			if tt.want != http.StatusOK {
+				return
+			}
+			if fs.gotName != tt.wantName || fs.gotLimit != tt.wantLimit {
+				t.Errorf("ListByName(%q, %d), want (%q, %d)", fs.gotName, fs.gotLimit, tt.wantName, tt.wantLimit)
+			}
+			var got []store.Item
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != 1 || got[0].ID != 7 {
+				t.Errorf("body = %s, want one item with id 7", rec.Body.String())
+			}
+		})
 	}
 }

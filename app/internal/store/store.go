@@ -123,6 +123,28 @@ func getItem(ctx context.Context, pool *pgxpool.Pool, id int64) (Item, error) {
 	return it, nil
 }
 
+// ListByName returns the newest items with the given name, up to limit, from the read pool.
+func (s *Store) ListByName(ctx context.Context, name string, limit int) ([]Item, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+
+	rows, err := s.read.Query(ctx,
+		`SELECT id, name, value, created_at FROM items WHERE name = $1 ORDER BY created_at DESC LIMIT $2`,
+		name, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing items named %q: %w", name, err)
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
+	if err != nil {
+		return nil, fmt.Errorf("listing items named %q: %w", name, err)
+	}
+	if items == nil {
+		items = []Item{}
+	}
+	return items, nil
+}
+
 // getItemIfCaughtUp checks replay, then reads: one batch, so one connection even via lab_ro.
 func getItemIfCaughtUp(ctx context.Context, pool *pgxpool.Pool, id int64, minLSN LSN) (Item, bool, error) {
 	// Two statements, not one: a statement's snapshot predates the functions it evaluates.

@@ -14,6 +14,12 @@ import (
 // maxItemBody caps the size of a POST /items body.
 const maxItemBody = 1 << 20
 
+// Bounds of the limit query parameter of GET /items.
+const (
+	defaultListLimit = 20
+	maxListLimit     = 100
+)
+
 // minLSNCookie carries the client's last commit LSN for read-your-writes.
 const minLSNCookie = "min_lsn"
 
@@ -21,6 +27,7 @@ const minLSNCookie = "min_lsn"
 type ItemStore interface {
 	Get(ctx context.Context, id int64, minLSN store.LSN) (store.Item, error)
 	Create(ctx context.Context, name, value string) (store.Item, store.LSN, error)
+	ListByName(ctx context.Context, name string, limit int) ([]store.Item, error)
 }
 
 type createItemRequest struct {
@@ -42,6 +49,32 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, item)
+}
+
+// handleListItems serves GET /items?name=X&limit=N: the newest items with that name.
+func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	name := q.Get("name")
+	if strings.TrimSpace(name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return
+	}
+	limit := defaultListLimit
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxListLimit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 100"})
+			return
+		}
+		limit = n
+	}
+
+	items, err := s.items.ListByName(r.Context(), name, limit)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
 // handleCreateItem serves POST /items.
