@@ -1,0 +1,91 @@
+# No explicit colors: they would not follow the dark theme.
+
+direction: down
+
+classes: {
+  obs: {
+    style.stroke-dash: 4
+  }
+  repl: {
+    style.stroke-width: 3
+  }
+  dcs: {
+    style.stroke-dash: 2
+  }
+}
+
+phase: "Fase 2 · E4 · lab-02-patroni (failover automático)" {
+  direction: down
+
+  k6: "k6\nconstant-arrival-rate"
+
+  haproxy: "HAProxy de la app\n(de la fase 1)"
+
+  app: "app (Go) × 3\npool escritura → pgbouncer/lab\npool lectura → pgbouncer/lab_ro" {
+    style.multiple: true
+  }
+
+  pgbouncer: "PgBouncer\nlab → pg-haproxy:5432\nlab_ro → pg-haproxy:5433"
+
+  pg_haproxy: "pg-haproxy (TCP)\n:5432 → el nodo que responde\n200 en GET :8008/primary\n:5433 → los que responden\n200 en GET :8008/replica"
+
+  cluster: "Postgres 18 + Patroni · 3 nodos" {
+    direction: right
+
+    pg1: "pg1\nPostgres + agente Patroni\nREST :8008" {
+      shape: cylinder
+    }
+    pg2: "pg2\nPostgres + agente Patroni\nREST :8008" {
+      shape: cylinder
+    }
+    pg3: "pg3\nPostgres + agente Patroni\nREST :8008" {
+      shape: cylinder
+    }
+
+    pg1 -> pg2: "streaming WAL\n(desde el líder)" {class: repl}
+    pg1 -> pg3: "streaming WAL\n(desde el líder)" {class: repl}
+  }
+
+  etcd: "etcd × 3 (Raft, quórum 2 de 3)" {
+    direction: right
+
+    e1: "etcd1"
+    e2: "etcd2"
+    e3: "etcd3"
+    key: "/service/lab/leader = pg1\nTTL 30 s, renovada cada 10 s" {
+      shape: page
+    }
+  }
+
+  failover: "Si muere el líder" {
+    shape: text
+    label: "Si muere el líder:\n1. deja de renovar la clave y expira (≤ TTL)\n2. las réplicas compiten con compare-and-swap;\n   solo las que no están muy atrasadas en el WAL\n3. la ganadora se promueve: timeline + 1\n4. /primary pasa a dar 200 en ella y pg-haproxy la enruta\n5. el líder viejo, al volver, se degrada y hace pg_rewind\nSi el líder pierde etcd, se degrada solo (fencing)"
+  }
+
+  k6 -> haproxy: "HTTP"
+  haproxy -> app
+  app -> pgbouncer: "pgx pools"
+  pgbouncer -> pg_haproxy: "pocas conexiones reales"
+  pg_haproxy -> cluster.pg1: "escrituras (:5432)"
+  pg_haproxy -> cluster.pg2: "lecturas (:5433)"
+  pg_haproxy -> cluster.pg3: "lecturas (:5433)"
+  pg_haproxy -> cluster: "health check\nHTTP :8008" {class: obs}
+
+  cluster.pg1 -> etcd.key: "tiene y renueva\nel lock de líder" {class: dcs}
+  cluster.pg2 -> etcd: "lee el líder,\nespera su turno" {class: dcs}
+  cluster.pg3 -> etcd: "lee el líder,\nespera su turno" {class: dcs}
+}
+
+obs: "Observabilidad (compartida)" {
+  direction: right
+
+  prometheus: "Prometheus"
+  grafana: "Grafana\nfila Failover"
+
+  grafana -> prometheus: "PromQL" {class: obs}
+}
+
+obs.prometheus -> phase.cluster: "Patroni /metrics :8008\nrol, timeline, WAL\n+ postgres-exporter por nodo" {class: obs}
+obs.prometheus -> phase.etcd: "/metrics :2379\nlíder de Raft" {class: obs}
+obs.prometheus -> phase.pg_haproxy: "servidores UP/DOWN" {class: obs}
+obs.prometheus -> phase.app: "RED: el hueco de 5xx\n= failover visto por el usuario" {class: obs}
