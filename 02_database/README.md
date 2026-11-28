@@ -37,6 +37,8 @@ Perillas propias:
 - `PG_SYNC_STANDBYS` (vacío = asíncrono; p. ej. `ANY 1 (replica1, replica2)`) y
   `PG_SYNC_COMMIT` (`on`): replicación sincrónica en el primario.
 - `LOAD_SCRIPT=ryw.js` con `READ_DELAY_MS` (0): escribir y leer lo escrito.
+- `LOAD_SCRIPT=failover.js` con `RUN_ID` (`manual`): mitad lecturas, mitad
+  escrituras, cada escritura confirmada queda en la salida de k6 (E4).
 
 Hereda todas las de la fase 1 (`APP_REPLICAS`, `LB_ALGO`,
 `DB_TIMEOUT`, `READY_CHECK_DB`, las de fallas de HAProxy...) y las de la fase 0
@@ -500,3 +502,169 @@ solo cuando hace falta; `remote_apply` lo cobra en cada escritura y, peor, en
 disponibilidad: con `ANY 2` una réplica caída frenó las escrituras y, por el
 readiness check, también las lecturas. Por eso conviene garantizarlo solo
 donde importa (lo propio del usuario) y aceptar lecturas viejas en el resto.
+
+## E4 · Failover automático con Patroni
+
+**Pregunta.** Si el primario muere o se congela, ¿cuánto tiempo pasa sin
+escrituras, se pierde alguna escritura confirmada, y puede haber dos primarios
+a la vez?
+
+![Failover con Patroni](diagrams/failover.svg)
+
+Fuente en [`diagrams/failover.d2`](diagrams/failover.d2). Tres nodos
+Postgres, cada uno con su agente Patroni, y un etcd de tres nodos. El primario
+es el nodo que tiene la clave líder en etcd: la renueva cada `loop_wait`
+(10 s) y vence a los `ttl` (30 s). Si vence, las réplicas compiten por tomarla
+y la que gana se promueve. `pg-haproxy` pregunta a la API REST de cada nodo
+(`:8008/primary`, 200 solo en el líder) y manda ahí las conexiones de `lab`.
+PgBouncer apunta a `pg-haproxy`.
+
+```bash
+podman build --format docker -t sdlab/patroni:dev 02_database/patroni
+make up PHASE=02_database/patroni DB_READ_VIA=pgbouncer/lab_ro
+make load PHASE=02_database/patroni LOAD_SCRIPT=failover.js RATE=300 DURATION=2m WRITE_RATIO=0.5 RUN_ID=e4a-1
+podman exec lab-02-patroni-pg2-1 patronictl -c /etc/patroni.yml list
+```
+
+**Hipótesis.**
+
+1. Sin escrituras durante ~`ttl` (30 s): lo que tarda en vencer la clave.
+2. Con replicación asíncrona se pueden perder escrituras confirmadas (como
+   mucho `maximum_lag_on_failover`, 1 MB), aunque con un lag de milisegundos
+   probablemente ninguna.
+3. Con `READY_CHECK_DB=true` las lecturas también caen (el acople de E3c),
+   aunque las réplicas sigan sanas.
+4. Un primario congelado que despierta acepta escrituras unos instantes antes
+   de enterarse de que perdió la clave: un split brain corto, porque no hay
+   watchdog.
+
+**Carga.** [`load/failover.js`](load/failover.js): 300 req/s durante 2 min,
+mitad `GET` a 100 ítems sembrados y mitad `POST` con `name = RUN_ID` y un
+`value` único. Cada 201 escribe `ACK id value ts` en la salida de k6. Al
+final cruzo los pares `(id, value)` confirmados con las filas de ese `RUN_ID`
+en el primario nuevo: **perdidas** son las confirmadas que no están,
+**fantasmas** las que están sin confirmación. Timeout de 10 s por request.
+Lecturas en `lab_ro`. La falla llega a los 30 s del primer ACK. Un script
+consulta `/cluster` de Patroni y las métricas de `pg-haproxy` cada ~1,3 s, así
+que los tiempos tienen esa resolución. Una corrida por caso.
+
+### E4a · Matar al primario
+
+`podman kill` del líder. Tiempos desde el kill:
+
+| | `READY_CHECK_DB=true` | `=false` |
+|---|---|---|
+| `pg-haproxy` saca al primario | +4,3 s | +4,1 s |
+| la clave vence en etcd | +28,7 s | +28,2 s |
+| réplica promovida | +31,3 s | +30,7 s |
+| `pg-haproxy` la pone en rotación | +32,6 s | +32,0 s |
+| **vuelven las escrituras** | **+45 s** | **+45 s** |
+| escrituras fallidas | 6.336 | 4.566 |
+| **lecturas fallidas** | **~5.600** | **0** |
+| perdidas / fantasmas | 0 / 0 de 10.652 | 0 / 0 de 11.238 |
+
+1. **La caída fue de 45 s, no de 30.** La promoción llegó cuando se esperaba
+   (hipótesis 1), pero las escrituras tardaron 13 s más. Es
+   `server_login_retry` de PgBouncer (15 s por defecto): cuando falla un login
+   al servidor, PgBouncer guarda el error y rechaza todos los logins nuevos
+   durante 15 s sin intentar conectarse (*"server login has been failing,
+   cached error"*). El último login fallido fue justo antes de la promoción,
+   así que el primario nuevo quedó inalcanzable hasta +45 s.
+2. **0 escrituras perdidas** (hipótesis 2): con un lag de milisegundos, todo
+   lo confirmado ya estaba en la réplica que ganó. El riesgo sigue ahí si el
+   lag crece, como en E2b.
+3. **El acople tiró las lecturas** (hipótesis 3). Los pings de `/readyz`
+   pasan por el mismo PgBouncer y recibían el error guardado. Las tres apps
+   fallaron su readiness y HAProxy las sacó a todas: los 503 de esa corrida
+   vienen de HAProxy sin servidores. Con `READY_CHECK_DB=false` las lecturas
+   siguieron por `lab_ro` sin una falla, y las escrituras recibieron 500 de la
+   app.
+4. **Las escrituras en vuelo durante el kill quedaron colgadas** hasta el
+   timeout de 10 s del cliente (668 y 1.000 status 0). Cada una ocupó un VU, y
+   k6 descartó 2.086 y 4.529 iteraciones.
+
+### E4b · Congelar al primario
+
+`podman pause` del líder durante 60 s (el proceso sigue vivo pero no corre) y
+después `unpause`. `READY_CHECK_DB=false`.
+
+| Desde la pausa | |
+|---|---|
+| `pg-haproxy` saca al primario y corta sus sesiones | +4,1 s |
+| la clave vence | +20,6 s |
+| réplica promovida / en rotación | +23,1 / +24,4 s |
+| vuelven las escrituras | ~+34 s |
+| `unpause`: el viejo vuelve como réplica (`pg_rewind`) | +61,8 → +67,3 s |
+| perdidas / fantasmas | 0 / 0 de 12.923 |
+
+1. **La clave venció antes que en E4a** (+20,6 s), porque el líder la había
+   renovado ~10 s antes de la pausa. Lo que manda es cuándo fue la última
+   renovación, no el momento de la falla.
+2. **Por el camino normal no hubo split brain.** `pg-haproxy` ya había
+   cortado las sesiones al nodo congelado (`on-marked-down
+   shutdown-sessions`) y nunca lo volvió a poner en rotación: al despertar,
+   su `/primary` ya no respondía 200.
+3. Las escrituras volvieron ~10 s después de la promoción, igual que en E4a.
+   Es consistente con `server_login_retry`, pero en esta corrida no lo
+   confirmé en los logs.
+
+**Variante: un cliente directo al nodo congelado.** Un loop de `psql` desde
+otro contenedor inserta directo en el líder cada 0,2 s (conexión nueva por
+INSERT, timeout de 3 s) mientras lo congelo 40 s.
+
+| Momento | Qué devolvió |
+|---|---|
+| antes de la pausa | `INSERT`, `pg_is_in_recovery = false` |
+| durante la pausa | timeout de conexión |
+| **0,5 s antes del `unpause`** | **`INSERT` id 50292, `pg_is_in_recovery = false`** (tardó 526 ms) |
+| +0,3 a +1,6 s | conexión rechazada, *"the database system is starting up"* |
+| +1,9 s | *"cannot execute INSERT in a read-only transaction"* |
+
+**La hipótesis 4 se confirmó, pero solo por fuera de `pg-haproxy`.** La
+conexión quedó en la cola del kernel durante la pausa y se atendió apenas el
+proceso volvió a correr. Postgres hizo commit como primario y el cliente
+recibió el id. En el log de Patroni de ese nodo se ve la carrera: al
+despertar lee la clave de su caché (*"Lock owner: pg1; I am pg1"*), intenta
+renovarla en etcd, falla y recién ahí se degrada (*"Demoting self
+(immediate-nolock)"*), unos 0,2 s después de ese commit. Cuando volvió como
+réplica, `pg_rewind` descartó la fila: **una escritura confirmada y perdida**,
+que no está en el primario nuevo.
+
+### E4c · El primario muerto vuelve
+
+`podman start` del nodo matado en E4a, con el cluster ya en el timeline 7.
+
+| Desde el start | |
+|---|---|
+| Patroni lo ve como réplica detenida | +1,5 s |
+| `pg_rewind` desde el primario nuevo | 1,2 s |
+| **en `streaming`, timeline 7** | **+4,9 s** |
+
+**El rewind hizo falta aunque no se perdió ninguna escritura.** Antes de
+reincorporarlo, Patroni corre una recuperación de crash, y esa recuperación
+escribe su propio checkpoint. Ese registro no existe en el primario nuevo, así
+que los historiales divergen y hay que rebobinar. Sin `use_pg_rewind` (que
+además necesita `wal_log_hints`), el nodo tendría que clonarse entero.
+
+### Trampas de medición
+
+- **Comparar solo cantidades esconde pérdidas.** Si se pierde una escritura
+  y aparece un fantasma, los totales coinciden. Por eso cruzo pares
+  `(id, value)`, y no ids solos: la secuencia de la identidad se replica en
+  saltos de 32, así que dos primarios a la vez pueden repartir el mismo id a
+  filas distintas.
+- **`WRITE_RATIO` llega de la k6 base con 0,1** y pisa el default de 0,5 del
+  script: hay que pasarlo explícito.
+- **Los tiempos de failover dependen de cuándo fue la última renovación de
+  la clave**, no solo del `ttl`: entre E4a y E4b la promoción varió 8 s con la
+  misma configuración.
+- **Una corrida por caso**, con resolución de ~1,3 s en la línea de tiempo.
+
+**Conclusión.** Patroni promovió en 23–31 s sin perder ninguna escritura por
+el camino normal, pero la caída que ve el cliente fue más larga que la
+promoción: PgBouncer siguió rechazando logins otros 10–14 s por un error que
+había guardado. El readiness atado a la base convirtió la caída de escrituras
+en una caída total, igual que en E3c. Lo más importante: sin watchdog ni
+fencing, la única protección contra dos primarios es que todo el tráfico pase
+por `pg-haproxy`. Un cliente que llegó directo al nodo congelado logró hacer
+commit como primario y perdió esa escritura en el rewind.
