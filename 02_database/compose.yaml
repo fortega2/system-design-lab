@@ -160,3 +160,4 @@ services:
       - ../00_base/load:/base:ro
     environment:
       READ_DELAY_MS: ${READ_DELAY_MS:-0}
+      RUN_ID: ${RUN_ID:-manual}
