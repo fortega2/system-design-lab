@@ -818,7 +818,7 @@ acople de E3c y E4a). La app no devolvió ningún error. Una corrida por caso.
 | `EXPLAIN ANALYZE` sin índice | 17,6 ms, seq scan paralelo | ~1 s, 67.000 bloques fuera de `shared_buffers` |
 | **techo sin índice** | **~15,5 req/s** | **~1,1 req/s** |
 | construir el índice (sin carga) | 1,2 s | 14,8 s (386 MB) |
-| `EXPLAIN ANALYZE` con índice | 0,15 ms, 23 bloques | 0,15 ms caliente, 11,8 ms en frío |
+| `EXPLAIN ANALYZE` con índice | 0,15 ms, 23 bloques | 0,07 ms en caché (25 bloques), 11,8 ms recién creado |
 | **techo con índice** | **~9.400 req/s** | **~6.950 req/s** |
 | lectura mediana / p95 con índice | 0,27 / 0,36 ms (200 req/s) | 0,30 / 0,56 ms (1.000 req/s) |
 
