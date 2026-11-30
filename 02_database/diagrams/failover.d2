@@ -21,11 +21,11 @@ phase: "Fase 2 · E4 · lab-02-patroni (failover automático)" {
 
   haproxy: "HAProxy de la app\n(de la fase 1)"
 
-  app: "app (Go) × 3\npool escritura → pgbouncer/lab\npool lectura → pgbouncer/lab_ro" {
+  app: "app (Go) × 3\npool escritura → pgbouncer/lab\npool lectura → pgbouncer/lab_ro\nREADY_CHECK_DB=false: las lecturas\nsobreviven al failover (E4a)" {
     style.multiple: true
   }
 
-  pgbouncer: "PgBouncer\nlab → pg-haproxy:5432\nlab_ro → pg-haproxy:5433"
+  pgbouncer: "PgBouncer\nlab → pg-haproxy:5432\nlab_ro → pg-haproxy:5433\nserver_login_retry 15 s: guarda el error\ny suma hasta 15 s al failover (E4)"
 
   pg_haproxy: "pg-haproxy (TCP)\n:5432 → el nodo que responde\n200 en GET :8008/primary\n:5433 → los que responden\n200 en GET :8008/replica"
 
@@ -59,7 +59,7 @@ phase: "Fase 2 · E4 · lab-02-patroni (failover automático)" {
 
   failover: "Si muere el líder" {
     shape: text
-    label: "Si muere el líder:\n1. deja de renovar la clave y expira (≤ TTL)\n2. las réplicas compiten con compare-and-swap;\n   solo las que no están muy atrasadas en el WAL\n3. la ganadora se promueve: timeline + 1\n4. /primary pasa a dar 200 en ella y pg-haproxy la enruta\n5. el líder viejo, al volver, se degrada y hace pg_rewind\nSi el líder pierde etcd, se degrada solo (fencing)"
+    label: "Si muere el líder:\n1. deja de renovar la clave y expira (≤ TTL)\n2. las réplicas compiten con compare-and-swap;\n   solo las que no están muy atrasadas en el WAL\n3. la ganadora se promueve: timeline + 1\n4. /primary pasa a dar 200 en ella y pg-haproxy la enruta\n5. el líder viejo, al volver, se degrada y hace pg_rewind\nSi el líder pierde etcd, se degrada solo, pero sin watchdog\nun líder congelado puede hacer commit al despertar (E4b):\nsolo pg-haproxy lo aísla; synchronous_mode lo evita"
   }
 
   k6 -> haproxy: "HTTP"

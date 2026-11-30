@@ -22,16 +22,16 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
 
   haproxy: "HAProxy\n(de la fase 1)\nserver-template app1..N"
 
-  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario)\nDB_VIA: postgres | pgbouncer\nDB_READ_VIA: replica1/lab | pgbouncer/lab_ro" {
+  app: "app (Go) × APP_REPLICAS (3)\n256 MB c/u\npool escritura: DATABASE_URL\npool lectura: DATABASE_READ_URL\n(vacío = todo al primario)\nDB_VIA: postgres | pgbouncer\nDB_READ_VIA: replica1/lab | pgbouncer/lab_ro\nREAD_YOUR_WRITES=lsn: cookie min_lsn (E3)\nGET /items?name: últimos N (E5)" {
     style.multiple: true
   }
 
-  pgbouncer: "PgBouncer\npool_mode transaction\nmax_prepared_statements 200\nlab → primario\nlab_ro → replica1,replica2\n(round-robin por conexión,\nno saltea un host caído)"
+  pgbouncer: "PgBouncer\npool_mode transaction\nPGB_POOL_SIZE 10 por base (E1)\nmax_prepared_statements 200\nlab → primario\nlab_ro → replica1,replica2\n(round-robin por conexión,\nno saltea un host caído)"
 
   db: "Postgres 18 · 1 CPU · 512 MB · max_connections 50 c/u" {
     direction: right
 
-    primary: "primario\nescrituras + lecturas\nsin DATABASE_READ_URL" {
+    primary: "primario\nescrituras + lecturas\nsin DATABASE_READ_URL\nPG_SYNC_STANDBYS / PG_SYNC_COMMIT (E3)\níndice (name, created_at DESC) (E5)" {
       shape: cylinder
     }
     replica1: "replica1\nhot standby\nsolo lectura" {
@@ -48,7 +48,7 @@ phase: "Fase 2 · lab-02-database (PgBouncer + réplicas)" {
   pg_exporter: "postgres-exporter\nlag: pg_stat_replication (primario)\ny replay timestamp (réplicas)"
   pgb_exporter: "pgbouncer-exporter\ncl_waiting · maxwait · pools"
 
-  k6 -> haproxy: "HTTP keep-alive\n90% GET · 10% POST"
+  k6 -> haproxy: "HTTP keep-alive\nconstant · ryw · indexes\n(WRITE_RATIO)"
   haproxy -> app: "reparte requests"
   app -> pgbouncer: "DB_VIA=pgbouncer\npgx pools"
   app -> db.primary: "DB_VIA=postgres\nescrituras (y lecturas)"
