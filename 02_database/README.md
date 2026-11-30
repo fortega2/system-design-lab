@@ -40,6 +40,8 @@ Perillas propias:
 - `LOAD_SCRIPT=ryw.js` con `READ_DELAY_MS` (0): escribir y leer lo escrito.
 - `LOAD_SCRIPT=failover.js` con `RUN_ID` (`manual`): mitad lecturas, mitad
   escrituras, cada escritura confirmada queda en la salida de k6 (E4).
+- `LOAD_SCRIPT=indexes.js`: `GET /items?name=` (los últimos 20 de un nombre) y
+  escrituras con los mismos nombres, en la proporción de `WRITE_RATIO` (E5).
 
 Hereda todas las de la fase 1 (`APP_REPLICAS`, `LB_ALGO`,
 `DB_TIMEOUT`, `READY_CHECK_DB`, las de fallas de HAProxy...) y las de la fase 0
@@ -768,3 +770,165 @@ Las variantes dicen qué perilla mueve qué. `server_login_retry` en 1 s
 recupera los 13 s que agregaba PgBouncer. Bajar el TTL rinde poco, porque
 Patroni no acepta menos de 20 s. `synchronous_mode` cierra el split brain del
 nodo congelado, a cambio de latencia en cada escritura.
+
+## E5 · Índices bajo carga
+
+**Pregunta.** ¿Cuánto cambia un índice una consulta real, cuánto cuesta
+crearlo con la base en uso, y cuánto encarece cada escritura?
+
+**La consulta.** `GET /items?name=X&limit=20` hace
+`SELECT ... WHERE name = $1 ORDER BY created_at DESC LIMIT $2`: los últimos
+20 de un nombre, por el pool de lectura. Sin índice, Postgres lee la tabla
+entera, filtra y ordena. Con `(name, created_at DESC)` salta a ese nombre y
+lee las primeras 20 entradas, que ya están en orden.
+
+```bash
+make up PHASE=02_database DB_VIA=pgbouncer READY_CHECK_DB=false
+podman exec -i lab-02-database-postgres-1 psql -U lab -d lab -v rows=1000000 < 02_database/indexes/seed.sql
+make load PHASE=02_database LOAD_SCRIPT=indexes.js RATE=10 DURATION=1m
+podman exec lab-02-database-postgres-1 psql -U lab -d lab -c "create index concurrently items_name_created_idx on items (name, created_at desc)"
+```
+
+[`indexes/seed.sql`](indexes/seed.sql) reemplaza la tabla por `rows` filas
+con 10.000 nombres (`user-0` a `user-9999`), unas 100 filas por nombre con
+1 M. El dashboard tiene una fila *Indexes (items)*: seq scans contra index
+scans, filas leídas, bloques fuera de `shared_buffers` y tamaño de tabla e
+índices.
+
+**Hipótesis.**
+
+1. Sin índice, ~50 ms por consulta con 1 M filas, y Postgres en 1,0 de CPU con
+   unas pocas decenas de req/s. Con índice, < 1 ms y miles de req/s.
+2. `CREATE INDEX` frena todas las escrituras mientras construye.
+   `CONCURRENTLY` no las frena, pero tarda más.
+3. Cada índice encarece el INSERT, así que el techo de escrituras baja con
+   cada uno.
+
+**Carga.** [`load/indexes.js`](load/indexes.js), 60 s por corrida,
+`DB_VIA=pgbouncer`, lecturas en el primario y **`READY_CHECK_DB=false`**.
+Con el readiness atado a la base, a 40 req/s sin índice hubo 41 % de fallas,
+y las 881 fueron 5xx de HAProxy: las consultas lentas ocupaban PgBouncer, los
+pings de `/readyz` fallaban detrás de ellas y HAProxy sacaba a las apps (el
+acople de E3c y E4a). La app no devolvió ningún error. Una corrida por caso.
+
+### E5a · Leer por nombre, sin índice y con índice
+
+| | 1 M filas (57 MB) | 10 M filas (575 MB) |
+|---|---|---|
+| `EXPLAIN ANALYZE` sin índice | 17,6 ms, seq scan paralelo | ~1 s, 67.000 bloques fuera de `shared_buffers` |
+| **techo sin índice** | **~15,5 req/s** | **~1,1 req/s** |
+| construir el índice (sin carga) | 1,2 s | 14,8 s (386 MB) |
+| `EXPLAIN ANALYZE` con índice | 0,15 ms, 23 bloques | 0,15 ms caliente, 11,8 ms en frío |
+| **techo con índice** | **~9.400 req/s** | **~6.950 req/s** |
+| lectura mediana / p95 con índice | 0,27 / 0,36 ms (200 req/s) | 0,30 / 0,56 ms (1.000 req/s) |
+
+1. **La hipótesis 1 se quedó corta por los dos lados.** Sin índice, la
+   consulta costó 17,6 ms, pero el seq scan usa tres procesos en paralelo, así
+   que con 1 core el techo fue 15,5 req/s. Con índice el techo fue 600 veces
+   más alto. El cuello pasó a ser la CPU de Postgres atendiendo miles de
+   consultas baratas, no el índice.
+2. **Sin índice, pasar el techo no da errores, da cola.** A 20 req/s el p95
+   fue 10 s, y a 40 req/s 32 s, con 0 fallas: el modelo abierto de k6 sigue
+   mandando, las consultas esperan en PgBouncer y la latencia crece sin
+   límite.
+3. **Con 10 veces más filas, sin índice todo es 14 veces peor; con índice,
+   casi lo mismo.** El índice convierte una consulta proporcional al tamaño
+   de la tabla en una proporcional al resultado (20 filas). El techo con
+   índice bajó un 26 %: tabla (575 MB) más índice (386 MB) ya no entran en los
+   512 MB del contenedor, y algunas lecturas salen de la caché.
+
+### E5b · Crear el índice con la base en uso
+
+Solo escrituras a 300 req/s durante 120 s (90 s con 1 M); el índice se crea a
+los 30 s. Cada 0,2 s cuento las sesiones esperando un lock en
+`pg_stat_activity`. La carga de solo escrituras no depende del índice, así
+que lo único que cambia es la construcción.
+
+| | Duración | Sesiones esperando el lock | POST p99 / máx. | Iteraciones descartadas |
+|---|---|---|---|---|
+| 1 M, `CREATE INDEX` | 3,4 s | 10 | 2,4 s / 3,5 s | 539 |
+| 1 M, `CONCURRENTLY` | 3,7 s | 0 | 57 ms / 348 ms | 31 |
+| 10 M, `CREATE INDEX` | 20,1 s | 10 | **18,3 s / 20,1 s** | **5.525** |
+| 10 M, `CONCURRENTLY` | 26,8 s | 0 | 60 ms / 233 ms | 15 |
+
+**Qué hace cada uno.** `CREATE INDEX` toma un lock `SHARE` durante toda la
+construcción: las lecturas siguen, las escrituras esperan. Hace una sola
+pasada por la tabla y, si falla, no deja nada. `CREATE INDEX CONCURRENTLY`
+toma un lock que no frena escrituras. Primero registra el índice como "no
+listo", así las escrituras nuevas lo empiezan a mantener; espera a las
+transacciones abiertas, construye en una pasada, agrega en una segunda lo que
+entró mientras tanto, y recién ahí lo marca válido. Cuesta más trabajo, una
+transacción larga lo hace esperar, no corre dentro de un `BEGIN`, y si falla
+queda un índice `INVALID` que no sirve para leer pero se actualiza en cada
+escritura: hay que borrarlo a mano.
+
+1. **El común frenó todas las escrituras durante toda la construcción**
+   (hipótesis 2). Con 10 M fueron 20 s. Los 500 VUs de k6 se agotaron en menos
+   de 2 s y las 5.525 iteraciones siguientes ni se mandaron. Un cliente real
+   con timeout habría recibido errores.
+2. **Las sesiones bloqueadas fueron siempre 10: el pool de PgBouncer.** Las
+   escrituras trabadas ocupan todas sus conexiones al servidor, así que
+   cualquier otra consulta por ese pool, lecturas incluidas, también queda
+   esperando aunque el lock no la frene.
+3. **`CONCURRENTLY` no frenó nada** y tardó solo un 9–33 % más. En la primera
+   versión del experimento, con lecturas sin índice saturando la CPU, tardó
+   11–13 s contra 2–3 s del común: sus dos pasadas compiten por la misma CPU.
+
+### E5c · Lo que cuesta cada índice al escribir
+
+Solo escrituras, 45 s, con 0, 1 y 3 índices secundarios: `(name, created_at
+DESC)`, más `(value)` y `(created_at)`. Antes de cada condición recargo 1 M
+filas.
+
+**Primer resultado: los índices no importaron.** Con 0, 1 y 3 índices el
+techo fue el mismo, ~2.500–2.700 escrituras/s, con Postgres en solo 0,4–0,6
+de CPU. Las sesiones esperaban en `LWLock:WALWrite` detrás de un
+`IO:WalSync`: cada commit espera el fsync del WAL, y como mucho 10 commits (el
+pool) comparten cada uno. **El techo lo puso el disco.** El costo de los
+índices quedaba escondido detrás.
+
+Para verlo, repetí con `PG_SYNC_COMMIT=off`: el commit vuelve sin esperar el
+fsync. Esto se puede perder en un crash; en la vida real es una decisión que
+se toma por transacción, no para toda la base.
+
+| `synchronous_commit=off` | 0 índices | 1 índice | 3 índices |
+|---|---|---|---|
+| WAL por INSERT | 198 B | 606 B | 744 B |
+| CPU de Postgres a 8.000 req/s | 0,48 | 0,51 | 0,63 |
+| POST mediano a 8.000 req/s | 0,44 ms | 0,99 ms | 0,98 ms |
+| **techo** (a 14.000 req/s) | 13.580 req/s (el del stack, E1) | — | **11.400 req/s (−16 %)** |
+| POST mediano a 14.000 req/s | 9 ms | — | 194 ms |
+
+1. **Cada índice es otra estructura que actualizar en cada INSERT**
+   (hipótesis 3): más WAL (×3 con el primero), más CPU y más latencia. Con 3
+   índices el techo bajó un 16 %. Sin índices, el techo no lo ponía Postgres
+   sino el resto del stack.
+2. **Pero con commits durables el disco tapa todo.** En esta máquina, el
+   costo de un índice solo aparece cuando el fsync deja de ser el cuello.
+
+### Trampas de medición
+
+- **El readiness atado a la base mezcla fallas.** Sin `READY_CHECK_DB=false`,
+  las consultas lentas terminan en 503 de HAProxy, y parecen errores de la
+  consulta.
+- **Un experimento de construcción de índices necesita una carga que no
+  dependa del índice.** La primera versión de E5b tenía 10 % de lecturas sin
+  índice, que ya saturaban la CPU (p95 de 4 s en el control sin construir
+  nada), y los p95 medían eso.
+- **`ALTER SYSTEM SET synchronous_commit` no hizo nada.** El primario recibe
+  `-c synchronous_commit=...` en la línea de comando (`PG_SYNC_COMMIT`), y la
+  línea de comando le gana a `postgresql.auto.conf`. `show synchronous_commit`
+  lo deja ver.
+- **k6 solo desglosa por tag las métricas que tienen un threshold:** el
+  script tiene uno para lecturas y otro para escrituras por eso.
+- **Las escrituras de cada corrida agrandan la tabla:** recargo el seed antes
+  de cada condición que compara techos.
+
+**Conclusión.** Un índice cambia el orden de magnitud: de 15 a 9.400 req/s con
+1 M filas, y de 1 a 6.950 con 10 M, porque el costo deja de depender del
+tamaño de la tabla. Crearlo con la base en uso es el momento peligroso: el
+`CREATE INDEX` común frenó todas las escrituras 20 s con 10 M filas, y por el
+pool de PgBouncer arrastró también a las demás consultas. `CONCURRENTLY`
+hizo lo mismo sin frenar a nadie. Cada índice encarece las escrituras (−16 %
+de techo con 3), pero en esta máquina ese costo queda escondido detrás del
+fsync del WAL mientras los commits sean durables.
